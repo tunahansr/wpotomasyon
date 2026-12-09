@@ -6,11 +6,11 @@ import { llmErrorText, type LlmClient } from "./llm";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
 
-const MAX_STEPS = 10;
-const IDLE_RESET_MS = 30 * 60_000;
-const MAX_HISTORY = 60;
+const MAX_STEPS = 6;
+const IDLE_RESET_MS = 15 * 60_000;
+const MAX_HISTORY = 24;
 const PENDING_TTL_MS = 10 * 60_000;
-const MAX_RESULT_CHARS = 15_000;
+const MAX_RESULT_CHARS = 6_000;
 
 const DIALECT: Record<DbType, string> = {
   mssql: "Microsoft SQL Server (T-SQL; satır sınırı için TOP kullan)",
@@ -195,7 +195,7 @@ export class Agent {
             ? schema.filter((t) => want.includes(t.name.toLowerCase()) || want.includes(`${t.schema}.${t.name}`.toLowerCase()))
             : schema;
           const colCount = picked.reduce((n, t) => n + t.columns.length, 0);
-          if (!want && colCount > 400) {
+          if (!want && colCount > 150) {
             return {
               text:
                 `${picked.length} tablo var, kolonlar çok fazla. Tablo adları (kolon sayısı):\n` +
@@ -266,6 +266,7 @@ export class Agent {
         // Tüm içerik (düşünme blokları dahil) olduğu gibi geri gönderilmeli.
         c.messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
         log.info("Claude cevabı", {
+          model: res.model,
           stop: res.stop_reason,
           in: res.usage?.input_tokens,
           out: res.usage?.output_tokens,

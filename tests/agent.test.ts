@@ -163,7 +163,7 @@ describe("Claude ajanı", () => {
   test("büyük sonuç kısaltılır", () => {
     const rows = Array.from({ length: 5000 }, (_, i) => ({ id: i, ad: "x".repeat(20) }));
     const out = formatRows(rows, false);
-    expect(out.length).toBeLessThan(16_000);
+    expect(out.length).toBeLessThan(7_000);
     expect(out).toContain("kısaltıldı");
   });
 });
