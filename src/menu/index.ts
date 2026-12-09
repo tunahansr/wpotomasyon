@@ -291,13 +291,28 @@ async function dbForm(store: ConfigStore, existing?: DbConnectionConfig): Promis
       default: existing?.authType ?? "sql",
       choices: [
         { name: "SQL Server girişi (kullanıcı adı + parola)", value: "sql" },
-        { name: "Windows girişi (alan adı\\kullanıcı + Windows parolası)", value: "windows" },
+        { name: "Windows girişi, parolasız (bu bilgisayardaki Windows oturumuyla)", value: "integrated" },
+        { name: "Windows girişi, parolalı (alan adı\\kullanıcı + Windows parolası)", value: "windows" },
       ],
-    })) as "sql" | "windows";
+    })) as "sql" | "windows" | "integrated";
   } else {
     delete base.authType;
   }
   const windowsAuth = type === "mssql" && base.authType === "windows";
+
+  if (type === "mssql" && base.authType === "integrated") {
+    info("Giriş, exe'yi çalıştıran Windows hesabıyla yapılır. Servis olarak çalışırsa servisin hesabı kullanılır.");
+    info("Adlandırılmış örnek için sunucuya PC\\SQLEXPRESS yazabilirsin.");
+    delete base.domain;
+    delete base.user;
+    delete base.passwordEnc;
+    base.encrypt = await confirm({ message: "TLS şifreleme kullanılsın mı?", default: existing?.encrypt ?? false });
+    base.trustServerCertificate = await confirm({
+      message: "Sunucu sertifikasına güvenilsin mi (kendinden imzalı)?",
+      default: existing?.trustServerCertificate ?? true,
+    });
+    return base;
+  }
 
   if (windowsAuth) {
     info("Windows girişi NTLM ile yapılır. Windows hesabının parolası gerekir.");
@@ -344,7 +359,13 @@ async function dbDetail(store: ConfigStore, d: DbConnectionConfig) {
     console.log(color.gray(d.type === "sqlite" ? d.filePath ?? "" : `${d.host}:${d.port} / ${d.database}`));
     if (d.type === "mssql") {
       console.log(
-        color.gray(d.authType === "windows" ? `Windows girişi: ${d.domain ? d.domain + "\\" : ""}${d.user}` : `SQL girişi: ${d.user}`),
+        color.gray(
+          d.authType === "integrated"
+            ? "Windows girişi: parolasız (oturum hesabı)"
+            : d.authType === "windows"
+              ? `Windows girişi: ${d.domain ? d.domain + "\\" : ""}${d.user}`
+              : `SQL girişi: ${d.user}`,
+        ),
       );
     }
     console.log();

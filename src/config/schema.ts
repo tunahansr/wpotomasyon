@@ -46,8 +46,9 @@ export interface DbConnectionConfig {
    * MSSQL kimlik doğrulama:
    * - "sql": SQL Server kullanıcı adı/parola
    * - "windows": Windows hesabı (NTLM). Alan adı + Windows kullanıcı adı + Windows parolası.
+   * - "integrated": Parolasız; exe'yi çalıştıran Windows oturumuyla giriş (SSPI).
    */
-  authType?: "sql" | "windows";
+  authType?: "sql" | "windows" | "integrated";
   /** MSSQL Windows girişi için alan adı (domain) veya bilgisayar adı. */
   domain?: string;
   /** MSSQL: TLS kullan. */

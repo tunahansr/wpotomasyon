@@ -2,6 +2,7 @@ import type { ConfigStore } from "../config/store";
 import type { DbConnectionConfig } from "../config/schema";
 import { log } from "../util/logger";
 import { MsSqlAdapter } from "./mssql";
+import { MsSqlIntegratedAdapter } from "./mssqlIntegrated";
 import { MySqlAdapter } from "./mysql";
 import { PostgresAdapter } from "./postgres";
 import { checkSql, stripHiddenColumns } from "./sqlGuard";
@@ -13,7 +14,7 @@ export function createAdapter(cfg: DbConnectionConfig, password: string | null):
     case "mysql":
       return new MySqlAdapter(cfg, password);
     case "mssql":
-      return new MsSqlAdapter(cfg, password);
+      return cfg.authType === "integrated" ? new MsSqlIntegratedAdapter(cfg) : new MsSqlAdapter(cfg, password);
     case "postgres":
       return new PostgresAdapter(cfg, password);
     case "sqlite":

@@ -15,6 +15,30 @@ permissions:
   contents: write
 
 jobs:
+  # Parolasız Windows girişini gerçek bir SQL Server (LocalDB) üzerinde dener.
+  mssql-integrated:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - run: bun install --frozen-lockfile
+      - name: SQL Server LocalDB hazırla
+        shell: pwsh
+        run: |
+          if (-not (Get-Command sqllocaldb -ErrorAction SilentlyContinue)) {
+            choco install sqllocaldb -y --no-progress
+            $env:PATH += ";C:\Program Files\Microsoft SQL Server\160\Tools\Binn;C:\Program Files\Microsoft SQL Server\150\Tools\Binn"
+          }
+          sqllocaldb info
+          sqllocaldb create MSSQLLocalDB -s
+          sqllocaldb info MSSQLLocalDB
+      - name: Entegrasyon testi
+        env:
+          WPO_TEST_MSSQL_INTEGRATED: "1"
+        run: bun test tests/mssqlIntegrated.test.ts
+
   build:
     runs-on: windows-latest
     steps:
