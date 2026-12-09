@@ -1,4 +1,5 @@
-import type { Subprocess } from "bun";
+import type { Socket, Subprocess, TCPSocketListener } from "bun";
+import { randomBytes } from "node:crypto";
 import type { DbConnectionConfig } from "../config/schema";
 import { groupColumns, type DbAdapter, type QueryOptions, type QueryResult } from "./types";
 
@@ -23,15 +24,21 @@ using System.Collections.Generic;
 using System.Data.SqlClient;
 using System.Globalization;
 using System.IO;
+using System.Net.Sockets;
 using System.Text;
 using System.Web.Script.Serialization;
 
 public static class WpoSqlHelper {
-  public static void Run(string cs) {
+  public static void Run(string cs, int port, string token) {
     var utf8 = new UTF8Encoding(false);
-    var input = new StreamReader(Console.OpenStandardInput(), utf8);
-    var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+    var client = new TcpClient();
+    client.NoDelay = true;
+    client.Connect("127.0.0.1", port);
+    var stream = client.GetStream();
+    var input = new StreamReader(stream, utf8);
+    var output = new StreamWriter(stream, utf8);
     output.AutoFlush = true;
+    output.WriteLine(token);
     var json = new JavaScriptSerializer();
     json.MaxJsonLength = int.MaxValue;
     SqlConnection conn;
@@ -89,6 +96,7 @@ public static class WpoSqlHelper {
       output.WriteLine(json.Serialize(res));
     }
     conn.Close();
+    client.Close();
   }
 
   static object Conv(object v) {
@@ -109,10 +117,10 @@ $ProgressPreference = 'SilentlyContinue'
 try {
   Add-Type -ReferencedAssemblies System.Data, System.Web.Extensions -TypeDefinition $env:WPO_HELPER_CS
 } catch {
-  [Console]::Out.WriteLine('{"ready":false,"error":"Yardımcı derlenemedi"}')
+  [Console]::Error.WriteLine('Yardımcı derlenemedi: ' + $_.Exception.Message)
   exit 1
 }
-[WpoSqlHelper]::Run($env:WPO_MSSQL_CS)
+[WpoSqlHelper]::Run($env:WPO_MSSQL_CS, [int]$env:WPO_PORT, $env:WPO_TOKEN)
 `;
 
 interface HelperResponse {
@@ -145,26 +153,18 @@ export function buildConnectionString(cfg: DbConnectionConfig): string {
 }
 
 export class MsSqlIntegratedAdapter implements DbAdapter {
-  private proc: Subprocess<"pipe", "pipe", "pipe"> | null = null;
+  // Bun'ın Windows'taki süreç boruları (stdin/stdout) bazı cevapları geç teslim ettiği için
+  // yardımcı süreçle haberleşme 127.0.0.1 üzerinde rastgele bir port + tek kullanımlık
+  // anahtar ile yapılır. Dışarıdan erişilemez.
+  private proc: Subprocess<"ignore", "ignore", "pipe"> | null = null;
+  private listener: TCPSocketListener<undefined> | null = null;
+  private sock: Socket<undefined> | null = null;
   private pending: { id: number; resolve: (r: HelperResponse) => void; reject: (e: Error) => void }[] = [];
   private nextId = 1;
   private chain: Promise<unknown> = Promise.resolve();
   private readyWaiter: { resolve: (r: HelperResponse) => void } | null = null;
   private stderr = "";
-  /**
-   * Bun'ın Windows'taki boru okuyucusu, olay döngüsü boştayken gelen veriyi bir sonraki
-   * uyanışa kadar bekletebiliyor (CI'da 25 sn gecikme gözlendi). Bekleyen istek varken
-   * döngüyü kısa aralıklarla uyandırarak cevabın hemen okunmasını sağlıyoruz.
-   */
-  private wake: ReturnType<typeof setInterval> | null = null;
-
-  private updateWake() {
-    if (this.pending.length > 0 && !this.wake) this.wake = setInterval(() => {}, 10);
-    if (this.pending.length === 0 && this.wake) {
-      clearInterval(this.wake);
-      this.wake = null;
-    }
-  }
+  private outQueue = "";
 
   constructor(private cfg: DbConnectionConfig) {}
 
@@ -172,32 +172,72 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
     if (process.platform !== "win32") {
       throw new Error("Parolasız Windows girişi sadece Windows'ta çalışır.");
     }
+    const token = randomBytes(24).toString("hex");
+    let buf = "";
+    let authed = false;
+    const decoder = new TextDecoder();
+    const ready = new Promise<HelperResponse>((resolve) => (this.readyWaiter = { resolve }));
+
+    this.listener = Bun.listen<undefined>({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open: (socket) => {
+          if (this.sock) socket.end(); // sadece tek bağlantı
+        },
+        data: (socket, data) => {
+          buf += decoder.decode(data, { stream: true });
+          let nl: number;
+          while ((nl = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, nl).trim();
+            buf = buf.slice(nl + 1);
+            if (!authed) {
+              if (line !== token) {
+                socket.end();
+                return;
+              }
+              authed = true;
+              this.sock = socket;
+              this.listener?.stop();
+              continue;
+            }
+            this.onLine(line);
+          }
+        },
+        drain: (socket) => this.flushOut(socket),
+        close: (socket) => {
+          if (socket === this.sock) this.onClosed();
+        },
+      },
+    });
+
     const encoded = Buffer.from(HELPER_PS, "utf16le").toString("base64");
     this.proc = Bun.spawn(
-      [
-        "powershell.exe",
-        "-NoProfile",
-        "-NonInteractive",
-        "-ExecutionPolicy",
-        "Bypass",
-        "-OutputFormat",
-        "Text",
-        "-EncodedCommand",
-        encoded,
-      ],
+      ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
       {
-        stdin: "pipe",
-        stdout: "pipe",
+        stdin: "ignore",
+        stdout: "ignore",
         stderr: "pipe",
-        env: { ...process.env, WPO_MSSQL_CS: buildConnectionString(this.cfg), WPO_HELPER_CS: HELPER_CS },
+        windowsHide: true,
+        env: {
+          ...process.env,
+          WPO_MSSQL_CS: buildConnectionString(this.cfg),
+          WPO_HELPER_CS: HELPER_CS,
+          WPO_PORT: String(this.listener.port),
+          WPO_TOKEN: token,
+        },
       },
     );
-    const ready = new Promise<HelperResponse>((resolve) => (this.readyWaiter = { resolve }));
-    void this.readLoop();
     void this.readStderr();
+    void this.proc.exited.then(() => {
+      // Süreç bağlanmadan öldüyse bekleyeni bırak
+      this.readyWaiter?.resolve({ ready: false, error: this.stderr.trim() || "SQL yardımcı süreci kapandı." });
+      this.readyWaiter = null;
+    });
+
     const first = await Promise.race([
       ready,
-      Bun.sleep(30_000).then(() => ({ ready: false, error: "Bağlantı 30 sn içinde açılamadı." }) as HelperResponse),
+      Bun.sleep(40_000).then(() => ({ ready: false, error: "Bağlantı 40 sn içinde açılamadı." }) as HelperResponse),
     ]);
     if (!first.ready) {
       await this.close();
@@ -205,39 +245,45 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
     }
   }
 
-  private async readLoop() {
-    const decoder = new TextDecoder();
-    let buf = "";
-    for await (const chunk of this.proc!.stdout) {
-      buf += decoder.decode(chunk, { stream: true });
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (process.env.WPO_DEBUG) console.error("[mssql-integrated] recv", Date.now(), line.slice(0, 300));
-        if (!line.startsWith("{")) continue;
-        let msg: HelperResponse;
-        try {
-          msg = JSON.parse(line) as HelperResponse;
-        } catch {
-          continue;
-        }
-        if (msg.ready !== undefined && this.readyWaiter) {
-          this.readyWaiter.resolve(msg);
-          this.readyWaiter = null;
-          continue;
-        }
-        const idx = this.pending.findIndex((p) => p.id === msg.id);
-        if (idx >= 0) this.pending.splice(idx, 1)[0]!.resolve(msg);
-        this.updateWake();
-      }
+  private onLine(line: string) {
+    if (process.env.WPO_DEBUG) console.error("[mssql-integrated] recv", Date.now(), line.slice(0, 300));
+    if (!line.startsWith("{")) return;
+    let msg: HelperResponse;
+    try {
+      msg = JSON.parse(line) as HelperResponse;
+    } catch {
+      return;
     }
-    // Süreç kapandı
+    if (msg.ready !== undefined && this.readyWaiter) {
+      this.readyWaiter.resolve(msg);
+      this.readyWaiter = null;
+      return;
+    }
+    const idx = this.pending.findIndex((p) => p.id === msg.id);
+    if (idx >= 0) this.pending.splice(idx, 1)[0]!.resolve(msg);
+  }
+
+  private onClosed() {
     const err = new Error(this.stderr.trim() || "SQL yardımcı süreci kapandı.");
     this.readyWaiter?.resolve({ ready: false, error: err.message });
+    this.readyWaiter = null;
     for (const p of this.pending.splice(0)) p.reject(err);
-    this.updateWake();
-    this.proc = null;
+    this.sock = null;
+  }
+
+  private flushOut(socket: Socket<undefined>) {
+    while (this.outQueue.length > 0) {
+      const bytes = Buffer.from(this.outQueue, "utf8");
+      const written = socket.write(bytes);
+      if (written <= 0) return;
+      this.outQueue = bytes.subarray(written).toString("utf8");
+    }
+  }
+
+  private write(line: string) {
+    if (!this.sock) throw new Error("Bağlantı açık değil.");
+    this.outQueue += line + "\n";
+    this.flushOut(this.sock);
   }
 
   private async readStderr() {
@@ -250,16 +296,15 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
     // Tek bağlantı: sorgular sırayla gider.
     const run = () =>
       new Promise<HelperResponse>((resolve, reject) => {
-        if (!this.proc) return reject(new Error("Bağlantı açık değil."));
+        if (!this.sock) return reject(new Error("Bağlantı açık değil."));
         const id = this.nextId++;
         const timer = setTimeout(
           () => {
             const i = this.pending.findIndex((p) => p.id === id);
             if (i >= 0) this.pending.splice(i, 1);
-            this.updateWake();
             reject(new Error("Sorgu zaman aşımına uğradı."));
-            // Takılan süreci kapat; bir sonraki connect yeniden açar.
-            this.proc?.kill();
+            // Takılan yardımcıyı kapat; bağlantı yeniden kurulmalı.
+            void this.close();
           },
           opts.timeoutMs + 15_000,
         );
@@ -268,7 +313,6 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
           resolve: (r) => (clearTimeout(timer), resolve(r)),
           reject: (e) => (clearTimeout(timer), reject(e)),
         });
-        this.updateWake();
         const line = JSON.stringify({
           id,
           sql,
@@ -276,8 +320,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
           timeoutSec: Math.max(1, Math.ceil(opts.timeoutMs / 1000)),
         });
         if (process.env.WPO_DEBUG) console.error("[mssql-integrated] send", Date.now(), line.slice(0, 200));
-        this.proc.stdin.write(line + "\n");
-        this.proc.stdin.flush();
+        this.write(line);
       });
     const p = this.chain.then(run, run);
     this.chain = p.catch(() => {});
@@ -285,16 +328,20 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
   }
 
   async close() {
-    if (!this.proc) return;
     try {
-      this.proc.stdin.write("EXIT\n");
-      this.proc.stdin.end();
-      await Promise.race([this.proc.exited, Bun.sleep(3000)]);
+      if (this.sock) {
+        this.write("EXIT");
+        this.sock.end();
+      }
+      if (this.proc) await Promise.race([this.proc.exited, Bun.sleep(3000)]);
     } catch {
       // yok say
     }
     this.proc?.kill();
     this.proc = null;
+    this.sock = null;
+    this.listener?.stop(true);
+    this.listener = null;
   }
 
   async ping() {
