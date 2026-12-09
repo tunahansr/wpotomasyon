@@ -20,6 +20,18 @@ import {
 } from "../config/password";
 import { ConfigStore } from "../config/store";
 import { testConnection } from "../db/manager";
+import {
+  autostartEnabled,
+  disableAutostart,
+  enableAutostart,
+  readStatus,
+  runningPid,
+  startBackground,
+  stopBackground,
+} from "../service/control";
+import { paths } from "../util/paths";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { log } from "../util/logger";
 import { APP_VERSION } from "../version";
 import { banner, color, fail, info, ok, pause } from "./ui";
@@ -34,7 +46,39 @@ export async function runSettings() {
     return;
   }
 
+  const savesBefore = store.saveCount;
   await mainMenu(store);
+  await onExit(store, store.saveCount !== savesBefore);
+}
+
+async function onExit(store: ConfigStore, changed: boolean) {
+  const pid = runningPid();
+  if (pid && changed) {
+    if (await confirm({ message: "Ayarlar değişti. Bot yeniden başlatılsın mı?", default: true })) {
+      await restartBot();
+    }
+  } else if (!pid && store.licenseKey) {
+    if (await confirm({ message: "Bot şu an çalışmıyor. Arka planda başlatılsın mı?", default: true })) {
+      await startBot();
+    }
+  }
+  console.log(color.gray("Çıkıldı. Bot arka planda çalışmaya devam eder; bu pencereyi kapatabilirsin."));
+}
+
+async function startBot() {
+  info("Bot başlatılıyor...");
+  const r = await startBackground();
+  if (r.ok) ok(`Bot arka planda çalışıyor (PID ${r.pid}).`);
+  else fail(`Bot başlatılamadı: ${r.error}`);
+}
+
+async function restartBot() {
+  info("Bot durduruluyor...");
+  if (!(await stopBackground())) {
+    fail("Bot durdurulamadı.");
+    return;
+  }
+  await startBot();
 }
 
 // ───────────────────────── Şifre ─────────────────────────
@@ -149,17 +193,30 @@ async function mainMenu(store: ConfigStore) {
       message: "Ne yapmak istiyorsun?",
       pageSize: 12,
       choices: [
+        { name: runningPid() ? "Bot: durdur / yeniden başlat" : "Bot: arka planda başlat", value: "bot" },
         { name: "Veritabanı bağlantıları ve yetkileri", value: "db" },
         { name: "Yetkili WhatsApp numaraları", value: "users" },
         { name: "WhatsApp bağlantısı", value: "wa" },
         { name: "Lisans anahtarı", value: "license" },
         { name: `Güncelleme kanalı (${store.data.channel})`, value: "channel" },
+        { name: `Windows açılışında otomatik başlat (${autostartEnabled() ? "açık" : "kapalı"})`, value: "autostart" },
+        { name: "Son logları göster", value: "logs" },
         { name: "Şifre değiştir", value: "password" },
         { name: "Gelişmiş: sunucu adresi", value: "server" },
         { name: "Çıkış", value: "exit" },
       ],
     });
     switch (choice) {
+      case "bot":
+        await botMenu();
+        break;
+      case "autostart":
+        await autostartMenu();
+        break;
+      case "logs":
+        showLogs();
+        await pause();
+        break;
       case "db":
         await dbMenu(store);
         break;
@@ -184,17 +241,87 @@ async function mainMenu(store: ConfigStore) {
         await serverMenu(store);
         break;
       case "exit":
-        console.log(color.gray("Çıkıldı."));
         return;
     }
   }
 }
 
 function printStatus(cfg: AppConfig, store: ConfigStore) {
+  const pid = runningPid();
+  const st = pid ? readStatus() : null;
+  console.log(`  Bot            ${pid ? color.green(`● çalışıyor (PID ${pid})`) : color.yellow("○ durdu")}`);
+  if (st) {
+    console.log(`  Lisans durumu  ${st.license}`);
+    for (const d of st.databases) {
+      console.log(`    ${d.name.padEnd(14)} ${d.connected ? color.green("bağlı") : color.red("bağlı değil")}${d.error ? color.gray(" " + d.error.slice(0, 60)) : ""}`);
+    }
+  }
   const lic = store.data.licenseKeyEnc ? color.green("girildi") : color.yellow("girilmedi");
   console.log(`  Lisans         ${lic}`);
   console.log(`  Veritabanları  ${cfg.databases.length} bağlantı`);
   console.log(`  Yetkililer     ${cfg.users.length} numara\n`);
+}
+
+// ───────────────────────── Bot ─────────────────────────
+
+async function botMenu() {
+  const pid = runningPid();
+  if (!pid) {
+    await startBot();
+    await pause();
+    return;
+  }
+  const action = await select({
+    message: `Bot çalışıyor (PID ${pid}).`,
+    choices: [
+      { name: "Yeniden başlat (ayar değişikliklerini uygular)", value: "restart" },
+      { name: "Durdur", value: "stop" },
+      { name: "‹ Geri", value: "back" },
+    ],
+  });
+  if (action === "restart") await restartBot();
+  if (action === "stop") {
+    if (await stopBackground()) ok("Bot durduruldu.");
+    else fail("Bot durdurulamadı.");
+  }
+  if (action !== "back") await pause();
+}
+
+async function autostartMenu() {
+  if (process.platform !== "win32") {
+    info("Bu özellik sadece Windows'ta çalışır.");
+    await pause();
+    return;
+  }
+  if (autostartEnabled()) {
+    if (await confirm({ message: "Otomatik başlatma kapatılsın mı?", default: false })) {
+      if (disableAutostart()) ok("Otomatik başlatma kapatıldı.");
+      else fail("Kapatılamadı.");
+    }
+  } else {
+    const r = enableAutostart();
+    if (r.ok && r.mode === "system") {
+      ok("Bot, bilgisayar açıldıktan 1 dakika sonra kendiliğinden başlayacak (SYSTEM hesabıyla).");
+      info("Not: MSSQL parolasız Windows girişi bu durumda SYSTEM hesabıyla yapılır.");
+    } else if (r.ok) {
+      ok("Bot, bu Windows kullanıcısı oturum açınca kendiliğinden başlayacak.");
+      info("Bilgisayar açılışında (oturum açmadan) başlaması için exe'yi bir kez yönetici olarak açıp bu ayarı tekrar yap.");
+    } else fail(`Ayarlanamadı: ${r.error}`);
+  }
+  await pause();
+}
+
+function showLogs() {
+  const file = join(paths.logDir, `${new Date().toISOString().slice(0, 10)}.log`);
+  if (!existsSync(file)) {
+    info("Bugün için log yok.");
+    return;
+  }
+  const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+  console.log(color.gray(`${file} (son 30 satır)\n`));
+  for (const l of lines.slice(-30)) {
+    console.log(l.includes("[ERROR]") ? color.red(l) : l.includes("[WARN]") ? color.yellow(l) : l);
+  }
 }
 
 // ───────────────────────── Veritabanları ─────────────────────────

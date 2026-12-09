@@ -7,6 +7,8 @@ import { emptyConfig, type AppConfig } from "./schema";
 /** Ayar dosyasını yükler, kaydeder ve gizli alanları şifreler/çözer. */
 export class ConfigStore {
   private masterKey: Buffer | null = null;
+  /** Bu oturumda kaç kez kaydedildi (bot yeniden başlatma sorusu için). */
+  saveCount = 0;
 
   constructor(public data: AppConfig) {}
 
@@ -26,6 +28,7 @@ export class ConfigStore {
     const tmp = paths.config + ".tmp";
     writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: "utf8", mode: 0o600 });
     renameSync(tmp, paths.config);
+    this.saveCount++;
   }
 
   private key(): Buffer {

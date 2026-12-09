@@ -81,6 +81,9 @@ jobs:
         shell: bash
         run: ./dist/wpotomasyon.exe --version
 
+      - name: Arka plan çalışma testi (baslat / durum / durdur)
+        run: bun run scripts/e2e-service.ts dist/wpotomasyon.exe
+
       - name: Artifact yükle
         uses: actions/upload-artifact@v4
         with:

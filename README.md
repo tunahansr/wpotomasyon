@@ -5,12 +5,18 @@ WhatsApp üzerinden gelen mesajları Claude ile işleyip müşterinin veritabanl
 ## Kullanım
 
 ```
-wpotomasyon.exe            Botu çalıştırır
-wpotomasyon.exe ayar       Şifreli ayar menüsünü açar
+wpotomasyon.exe            Ayar menüsünü açar (çift tıklama)
+wpotomasyon.exe baslat     Botu arka planda başlatır
+wpotomasyon.exe durdur     Arka plandaki botu durdurur
+wpotomasyon.exe durum      Botun durumunu gösterir
+wpotomasyon.exe run        Botu bu pencerede çalıştırır
 wpotomasyon.exe --version  Sürümü gösterir
 ```
 
-İlk `ayar` açılışında yönetici şifresi belirlenir ve bir **kurtarma kodu** gösterilir.
+- Exe'ye çift tıklanınca her zaman şifreli ayar menüsü açılır. İlk açılışta yönetici şifresi belirlenir ve bir **kurtarma kodu** gösterilir.
+- Bot arka planda, pencere olmadan çalışır. Menüden başlatılıp durdurulabilir; menüden çıkınca bot çalışmaya devam eder.
+- Aynı anda tek bot çalışır (`bot.pid`). Menüde ayar değişirse çıkışta botun yeniden başlatılması önerilir.
+- "Windows açılışında otomatik başlat" Görev Zamanlayıcı'ya görev ekler (yönetici izni varsa bilgisayar açılışında SYSTEM hesabıyla, yoksa kullanıcı oturum açınca).
 
 Exe'nin yanında oluşan dosyalar:
 
@@ -19,6 +25,7 @@ Exe'nin yanında oluşan dosyalar:
 | `wpotomasyon.config` | Ayarlar. Parolalar ve lisans anahtarı şifreli (Windows DPAPI). Başka bilgisayarda açılmaz. |
 | `log/` | Günlük log dosyaları. 30 günden eskiler silinir. Tüm SQL işlemleri `AUDIT` satırı olarak yazılır. |
 | `oturum/` | WhatsApp oturumu (sonraki aşama). |
+| `bot.pid`, `bot.status.json` | Çalışan botun süreç numarası ve durumu. |
 
 ## Veritabanları ve yetkiler
 

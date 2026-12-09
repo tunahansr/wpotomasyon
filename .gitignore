@@ -6,3 +6,5 @@ wpotomasyon.config
 oturum/
 log/
 .env
+bot.pid
+bot.status.json
