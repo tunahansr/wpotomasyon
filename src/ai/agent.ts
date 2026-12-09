@@ -1,0 +1,316 @@
+import type Anthropic from "@anthropic-ai/sdk";
+import type { AuthorizedUser, DbType } from "../config/schema";
+import type { DbManager } from "../db/manager";
+import { log } from "../util/logger";
+import { llmErrorText, type LlmClient } from "./llm";
+
+type Msg = Anthropic.Beta.BetaMessageParam;
+
+const MAX_STEPS = 10;
+const IDLE_RESET_MS = 30 * 60_000;
+const MAX_HISTORY = 60;
+const PENDING_TTL_MS = 10 * 60_000;
+const MAX_RESULT_CHARS = 15_000;
+
+const DIALECT: Record<DbType, string> = {
+  mssql: "Microsoft SQL Server (T-SQL; satır sınırı için TOP kullan)",
+  mysql: "MySQL / MariaDB (LIMIT kullan)",
+  postgres: "PostgreSQL (LIMIT kullan)",
+  sqlite: "SQLite (LIMIT kullan)",
+};
+
+export const TOOLS: Anthropic.Beta.BetaTool[] = [
+  {
+    name: "list_databases",
+    description: "Bağlı veritabanlarını, tiplerini ve yetkilerini listeler.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "get_schema",
+    description:
+      "Bir veritabanının tablolarını ve kolonlarını getirir. Tablo çoksa önce sadece tablo adları döner; " +
+      "sonra ilgili tabloları `tables` ile iste. SQL yazmadan önce mutlaka kolon adlarını buradan öğren.",
+    input_schema: {
+      type: "object",
+      properties: {
+        database: { type: "string", description: "Bağlantı adı" },
+        tables: { type: "array", items: { type: "string" }, description: "Sadece bu tablolar (isteğe bağlı)" },
+      },
+      required: ["database"],
+    },
+  },
+  {
+    name: "run_sql",
+    description:
+      "Tek bir SQL komutu çalıştırır. SELECT hemen çalışır. INSERT/UPDATE/DELETE çalıştırılmaz; " +
+      "kullanıcıdan WhatsApp'ta ONAY istenir. DDL (CREATE/ALTER/DROP) ve çoklu komut yasaktır.",
+    input_schema: {
+      type: "object",
+      properties: {
+        database: { type: "string", description: "Bağlantı adı" },
+        sql: { type: "string", description: "Tek SQL komutu" },
+        summary: { type: "string", description: "Yazma işlemlerinde kullanıcıya gösterilecek kısa Türkçe açıklama" },
+      },
+      required: ["database", "sql"],
+    },
+  },
+];
+
+export interface PendingWrite {
+  database: string;
+  sql: string;
+  summary: string;
+  createdAt: number;
+}
+
+interface Conversation {
+  messages: Msg[];
+  lastAt: number;
+}
+
+/** JSON'a çevrilemeyen değerleri (bigint, Buffer, Date) okunur hale getirir. */
+function toJson(v: unknown): string {
+  return JSON.stringify(v, (_k, val) => {
+    if (typeof val === "bigint") return val.toString();
+    if (val && typeof val === "object" && (val as { type?: string }).type === "Buffer") return "<ikili veri>";
+    if (val instanceof Uint8Array) return `<ikili veri ${val.byteLength} bayt>`;
+    return val;
+  });
+}
+
+export function formatRows(rows: Record<string, unknown>[], truncated: boolean): string {
+  let out = rows;
+  let json = toJson(out);
+  let cut = truncated;
+  while (json.length > MAX_RESULT_CHARS && out.length > 1) {
+    out = out.slice(0, Math.max(1, Math.floor(out.length / 2)));
+    json = toJson(out);
+    cut = true;
+  }
+  const note = cut ? ` (sonuç kısaltıldı, ${out.length} satır gösteriliyor; daha dar bir sorgu yaz)` : "";
+  return `${out.length} satır${note}\n${json}`;
+}
+
+export class Agent {
+  private convs = new Map<string, Conversation>();
+  private pending = new Map<string, PendingWrite>();
+
+  constructor(
+    private llm: LlmClient,
+    private dbs: DbManager,
+  ) {}
+
+  get label() {
+    return this.llm.label;
+  }
+
+  reset(chatId: string) {
+    this.convs.delete(chatId);
+    this.pending.delete(chatId);
+  }
+
+  getPending(chatId: string): PendingWrite | null {
+    const p = this.pending.get(chatId);
+    if (!p) return null;
+    if (Date.now() - p.createdAt > PENDING_TTL_MS) {
+      this.pending.delete(chatId);
+      return null;
+    }
+    return p;
+  }
+
+  /** Kullanıcı ONAY yazdı: bekleyen yazma işlemini çalıştır. */
+  async confirm(chatId: string, user: AuthorizedUser): Promise<string> {
+    const p = this.getPending(chatId);
+    if (!p) return "Onay bekleyen bir işlem yok (ya da süresi doldu).";
+    this.pending.delete(chatId);
+    const r = await this.dbs.execute(p.database, p.sql, { by: user.phone, confirmed: true });
+    const text = r.ok
+      ? `✅ İşlem yapıldı. Etkilenen satır: ${r.result.affectedRows ?? "?"}`
+      : `❌ İşlem yapılamadı: ${r.reason}`;
+    this.note(chatId, "ONAY", text);
+    return text;
+  }
+
+  cancel(chatId: string): string {
+    const had = this.pending.delete(chatId);
+    if (had) this.note(chatId, "İPTAL", "İşlem iptal edildi, hiçbir şey değişmedi.");
+    return had ? "İşlem iptal edildi, hiçbir şey değişmedi." : "İptal edilecek bir işlem yok.";
+  }
+
+  /** Onay/iptal sonucunu konuşmaya ekler; Claude sonraki mesajda ne olduğunu bilir. */
+  private note(chatId: string, userText: string, result: string) {
+    const c = this.convs.get(chatId);
+    if (!c) return;
+    const last = c.messages[c.messages.length - 1];
+    if (last?.role !== "assistant") return;
+    c.messages.push({ role: "user", content: userText }, { role: "assistant", content: result });
+    c.lastAt = Date.now();
+  }
+
+  private systemPrompt(user: AuthorizedUser) {
+    const dbs = this.dbs
+      .describe()
+      .map(
+        (d) =>
+          `- ${d.name}: ${DIALECT[d.type]}; ${d.connected ? "bağlı" : "şu an kopuk"}; ` +
+          `yetkiler: ${Object.entries(d.permissions)
+            .filter(([, v]) => v)
+            .map(([k]) => k)
+            .join(", ") || "yok"}; en fazla ${d.maxRows} satır`,
+      )
+      .join("\n");
+    const canWrite = user.role === "yonetici";
+    return [
+      "Sen bir işletmenin WhatsApp asistanısın. Kullanıcılar şirket veritabanları hakkında soru sorar veya işlem ister.",
+      "Türkçe, kısa ve net cevap ver. WhatsApp biçimi kullan: *kalın*, _italik_, madde için '- '. Markdown tablo, başlık (#) ve kod bloğu kullanma.",
+      "Veriyi her zaman araçlarla veritabanından al; asla tahmin etme veya uydurma. Kolon adlarını önce get_schema ile öğren.",
+      "Sonuçları özetle: sayıları binlik ayırıcıyla yaz, uzun listelerde ilk 10-20 kaydı göster ve toplamı söyle.",
+      "Bir sorgu hata verirse hatayı oku, düzeltip tekrar dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
+      canWrite
+        ? "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat."
+        : "Bu kullanıcı *personel* rolünde: sadece okuma yapabilir. Yazma isterse yetkisi olmadığını söyle.",
+      "",
+      `Kullanıcı: ${user.name} (${user.role === "yonetici" ? "yönetici" : "personel"})`,
+      "Veritabanları:",
+      dbs || "- (tanımlı bağlantı yok)",
+    ].join("\n");
+  }
+
+  private async runTool(
+    chatId: string,
+    user: AuthorizedUser,
+    name: string,
+    input: Record<string, unknown>,
+  ): Promise<{ text: string; isError?: boolean }> {
+    try {
+      switch (name) {
+        case "list_databases":
+          return { text: toJson(this.dbs.describe()) };
+        case "get_schema": {
+          const db = String(input.database ?? "");
+          const want = Array.isArray(input.tables) ? input.tables.map((t) => String(t).toLowerCase()) : null;
+          const schema = await this.dbs.schema(db);
+          const picked = want
+            ? schema.filter((t) => want.includes(t.name.toLowerCase()) || want.includes(`${t.schema}.${t.name}`.toLowerCase()))
+            : schema;
+          const colCount = picked.reduce((n, t) => n + t.columns.length, 0);
+          if (!want && colCount > 400) {
+            return {
+              text:
+                `${picked.length} tablo var, kolonlar çok fazla. Tablo adları (kolon sayısı):\n` +
+                picked.map((t) => `${t.schema ? t.schema + "." : ""}${t.name} (${t.columns.length})`).join(", ") +
+                "\nİlgili tabloları `tables` ile tekrar iste.",
+            };
+          }
+          const text = picked
+            .map(
+              (t) =>
+                `${t.schema ? t.schema + "." : ""}${t.name}: ` +
+                t.columns.map((c) => `${c.name} ${c.dataType}${c.nullable ? "" : " NOT NULL"}`).join(", "),
+            )
+            .join("\n");
+          return { text: text || "Eşleşen tablo yok." };
+        }
+        case "run_sql": {
+          const db = String(input.database ?? "");
+          const sql = String(input.sql ?? "").trim();
+          const guard = this.dbs.check(db, sql);
+          if (!guard.ok) return { text: `Reddedildi: ${guard.reason}`, isError: true };
+          if (guard.isWrite) {
+            if (user.role !== "yonetici") return { text: "Reddedildi: bu kullanıcının yazma yetkisi yok.", isError: true };
+            if (this.getPending(chatId)) {
+              return { text: "Reddedildi: zaten onay bekleyen bir işlem var. Tek seferde bir yazma işlemi.", isError: true };
+            }
+            this.pending.set(chatId, {
+              database: db,
+              sql,
+              summary: String(input.summary ?? "").trim(),
+              createdAt: Date.now(),
+            });
+            return {
+              text:
+                "Bu işlem henüz ÇALIŞTIRILMADI. Kullanıcıya ne değişeceğini kısaca anlat. " +
+                "Onay talimatı ve SQL mesajın altına otomatik eklenecek; sen ayrıca ONAY yazmasını isteme.",
+            };
+          }
+          const r = await this.dbs.execute(db, sql, { by: user.phone });
+          if (!r.ok) return { text: r.reason, isError: true };
+          return { text: formatRows(r.result.rows, r.result.truncated) };
+        }
+        default:
+          return { text: `Bilinmeyen araç: ${name}`, isError: true };
+      }
+    } catch (e) {
+      return { text: (e as Error).message, isError: true };
+    }
+  }
+
+  /** Bir kullanıcı mesajını Claude ile işler ve WhatsApp'a gidecek cevabı döner. */
+  async ask(chatId: string, user: AuthorizedUser, text: string): Promise<string> {
+    let c = this.convs.get(chatId);
+    if (!c || Date.now() - c.lastAt > IDLE_RESET_MS || c.messages.length > MAX_HISTORY) {
+      c = { messages: [], lastAt: Date.now() };
+      this.convs.set(chatId, c);
+    }
+    // Yeni mesaj gelince eski onay bekleyen işlem düşer.
+    const dropped = this.pending.delete(chatId);
+    const now = new Date().toLocaleString("tr-TR");
+    c.messages.push({ role: "user", content: `[${now}] ${text}` });
+    c.lastAt = Date.now();
+
+    const system = this.systemPrompt(user);
+    try {
+      for (let step = 0; step < MAX_STEPS; step++) {
+        const res = await this.llm.create({ system, messages: c.messages, tools: TOOLS, conversationId: user.phone });
+        // Tüm içerik (düşünme blokları dahil) olduğu gibi geri gönderilmeli.
+        c.messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
+        log.info("Claude cevabı", {
+          stop: res.stop_reason,
+          in: res.usage?.input_tokens,
+          out: res.usage?.output_tokens,
+          cacheRead: res.usage?.cache_read_input_tokens,
+        });
+
+        if (res.stop_reason === "refusal") {
+          this.reset(chatId);
+          return "Bu isteği işleyemiyorum. Farklı şekilde sorabilir misin?";
+        }
+        if (res.stop_reason === "tool_use") {
+          const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+          for (const b of res.content) {
+            if (b.type !== "tool_use") continue;
+            const out = await this.runTool(chatId, user, b.name, (b.input ?? {}) as Record<string, unknown>);
+            log.info(`Araç: ${b.name}`, { input: b.input, error: !!out.isError });
+            results.push({ type: "tool_result", tool_use_id: b.id, content: out.text, is_error: out.isError });
+          }
+          c.messages.push({ role: "user", content: results });
+          continue;
+        }
+
+        const answer = res.content
+          .filter((b): b is Anthropic.Beta.BetaTextBlock => b.type === "text")
+          .map((b) => b.text)
+          .join("\n")
+          .trim();
+        let out = answer || "(boş cevap)";
+        if (res.stop_reason === "max_tokens") out += "\n\n_(Cevap uzun olduğu için kesildi.)_";
+        const p = this.getPending(chatId);
+        if (p) {
+          out +=
+            `\n\n*Onay bekleyen işlem* (${p.database})${p.summary ? `: ${p.summary}` : ""}\n` +
+            `${p.sql}\n\nOnaylamak için *ONAY*, vazgeçmek için *İPTAL* yaz. (10 dk geçerli)`;
+        } else if (dropped) {
+          out += "\n\n_(Önceki onay bekleyen işlem iptal edildi.)_";
+        }
+        return out;
+      }
+      this.reset(chatId);
+      return "İstek çok fazla adım gerektirdi, durdurdum. Soruyu daha net yazar mısın?";
+    } catch (e) {
+      log.error("Claude isteği başarısız", { error: (e as Error).message });
+      this.reset(chatId);
+      return llmErrorText(e);
+    }
+  }
+}

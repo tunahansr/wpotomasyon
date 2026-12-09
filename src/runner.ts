@@ -1,3 +1,5 @@
+import { Agent } from "./ai/agent";
+import { ProxyLlm, type LlmClient } from "./ai/llm";
 import { ApiClient, ApiError } from "./api/client";
 import { ConfigStore } from "./config/store";
 import { DbManager } from "./db/manager";
@@ -109,7 +111,10 @@ export async function runBot(opts: { background?: boolean } = {}) {
     wa = new BaileysProvider();
   }
   if (wa) {
-    const ctx: BotContext = { store, dbs, wa, claudeAvailable: () => licensed };
+    const llm: LlmClient | null = api && licensed ? new ProxyLlm(api) : null;
+    if (llm) log.info(`Claude bağlantısı: ${llm.label}`);
+    else log.warn("Claude bağlantısı yok (geçerli lisans ve sunucu gerekli).");
+    const ctx: BotContext = { store, dbs, wa, agent: llm ? new Agent(llm, dbs) : null };
     try {
       await wa.start((m) => handleMessage(ctx, m));
     } catch (e) {

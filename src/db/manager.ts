@@ -86,6 +86,24 @@ export class DbManager {
       }));
   }
 
+  /** SQL'i çalıştırmadan denetler (yazma mı, izinli mi). */
+  check(name: string, sql: string) {
+    const l = this.live.get(name.toLowerCase());
+    if (!l) return { ok: false as const, reason: `"${name}" adında bağlantı yok.` };
+    return checkSql(sql, l.cfg);
+  }
+
+  /** Claude'a gösterilecek bağlantı listesi. */
+  describe() {
+    return [...this.live.values()].map((l) => ({
+      name: l.cfg.name,
+      type: l.cfg.type,
+      connected: l.connected,
+      permissions: l.cfg.permissions,
+      maxRows: l.cfg.maxRows,
+    }));
+  }
+
   /**
    * SQL'i denetler ve çalıştırır.
    * Yazma işlemleri için `confirmed` true olmalı (WhatsApp'ta "ONAY" alındıktan sonra).

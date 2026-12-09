@@ -5,7 +5,7 @@ import { emptyConfig } from "../src/config/schema";
 import type { DbManager } from "../src/db/manager";
 import type { WhatsAppProvider } from "../src/whatsapp/types";
 
-function ctx(claude = false) {
+function ctx() {
   const sent: { to: string; text: string }[] = [];
   const cfg = emptyConfig();
   cfg.users.push({ phone: "905551112233", name: "Ahmet", role: "yonetici" });
@@ -19,7 +19,7 @@ function ctx(claude = false) {
     status: () => "bağlı",
   };
   const dbs = { status: () => [{ name: "muhasebe", type: "mssql", connected: true }] } as unknown as DbManager;
-  const c: BotContext = { store: new ConfigStore(cfg), dbs, wa, claudeAvailable: () => claude };
+  const c: BotContext = { store: new ConfigStore(cfg), dbs, wa, agent: null };
   return { c, sent };
 }
 
@@ -48,7 +48,7 @@ describe("mesaj işleyici", () => {
   });
 
   test("normal mesaja Claude kapalıyken bilgi verilir", async () => {
-    const { c, sent } = ctx(false);
+    const { c, sent } = ctx();
     await handleMessage(c, msg("905551112233", "bugünkü siparişler"));
     expect(sent[0]!.text).toContain("Merhaba Ahmet");
   });

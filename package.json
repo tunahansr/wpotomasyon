@@ -13,6 +13,7 @@
     "build:local": "bun run scripts/build.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@inquirer/prompts": "^8.0.0",
     "baileys": "7.2.0",
     "mssql": "^12.0.0",

@@ -229,6 +229,7 @@ async function mainMenu(store: ConfigStore) {
         { name: "Yetkili WhatsApp numaraları", value: "users" },
         { name: "WhatsApp bağlantısı", value: "wa" },
         { name: "Lisans anahtarı", value: "license" },
+        { name: `Claude bağlantısı (${claudeModeLabel(store)})`, value: "claude" },
         { name: `Güncellemeler (${APP_VERSION}, kanal: ${store.channel})`, value: "updates" },
         { name: `Windows açılışında otomatik başlat (${autostartEnabled() ? "açık" : "kapalı"})`, value: "autostart" },
         { name: "Son logları göster", value: "logs" },
@@ -259,6 +260,9 @@ async function mainMenu(store: ConfigStore) {
         break;
       case "license":
         await licenseMenu(store);
+        break;
+      case "claude":
+        await claudeMenu(store);
         break;
       case "updates":
         await updatesMenu(store);
@@ -823,6 +827,41 @@ async function usersMenu(store: ConfigStore) {
 }
 
 // ───────────────────────── Diğer ─────────────────────────
+
+function claudeModeLabel(store: ConfigStore) {
+  return store.data.licenseKeyEnc ? "sunucu üzerinden" : "kapalı (lisans yok)";
+}
+
+async function claudeMenu(store: ConfigStore) {
+  banner(APP_VERSION, store.channel);
+  console.log(color.bold("Claude bağlantısı\n"));
+  info("  Claude, lisansla sunucu üzerinden çalışır. Anthropic anahtarı ve model sunucu panelinden ayarlanır.\n");
+  const key = store.licenseKey;
+  if (!key) {
+    fail("Önce lisans anahtarını gir.");
+    await pause();
+    return;
+  }
+  if (!(await confirm({ message: "Sunucu üzerinden Claude'a deneme isteği gönderilsin mi?", default: true }))) return;
+  info("Deneniyor...");
+  try {
+    const api = new ApiClient(store.data.serverBaseUrl, key, store.channel);
+    await api.activate();
+    const r = await api.claudeMessages<{ model?: string; content?: { type: string; text?: string }[] }>({
+      system: "Kısa cevap ver.",
+      messages: [{ role: "user", content: "Sadece 'tamam' yaz." }],
+      max_tokens: 1000,
+      metadata: { conversationId: "menu-test", requestKind: "test" },
+    });
+    const text = r.content?.find((b) => b.type === "text")?.text ?? "";
+    ok(`Claude çalışıyor (model: ${r.model ?? "?"}). Cevap: ${text.slice(0, 80)}`);
+  } catch (e) {
+    const err = e as { code?: string; status?: number; message: string };
+    fail(`Claude isteği başarısız: ${err.code ? err.code + " " : ""}${err.status ? "(" + err.status + ") " : ""}${err.message}`);
+    info("Sunucu panelinde Anthropic anahtarını ve model seçimini kontrol et.");
+  }
+  await pause();
+}
 
 async function licenseMenu(store: ConfigStore) {
   const current = store.licenseKey;

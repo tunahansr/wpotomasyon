@@ -1,3 +1,4 @@
+import type { Agent } from "../ai/agent";
 import type { ConfigStore } from "../config/store";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
@@ -13,15 +14,18 @@ const HELP = [
   "",
   "Komutlar:",
   "/durum  Bot ve veritabanı durumu",
+  "/yeni   Konuşmayı sıfırla",
   "/yardim Bu mesaj",
+  "",
+  "Yazma işlemlerinde (ekle/güncelle/sil) önce ne yapılacağı gösterilir. *ONAY* yazınca çalışır, *İPTAL* ile vazgeçilir.",
 ].join("\n");
 
 export interface BotContext {
   store: ConfigStore;
   dbs: DbManager;
   wa: WhatsAppProvider;
-  /** Claude kullanılabilir mi (lisans/sunucu). */
-  claudeAvailable: () => boolean;
+  /** Claude bağlantısı yoksa null. */
+  agent: Agent | null;
 }
 
 function split(text: string): string[] {
@@ -69,20 +73,40 @@ export async function handleMessage(ctx: BotContext, msg: IncomingMessage) {
     if (user.role === "yonetici") {
       for (const d of ctx.dbs.status()) lines.push(`${d.connected ? "✅" : "❌"} ${d.name} (${d.type})`);
     }
-    lines.push(`Claude: ${ctx.claudeAvailable() ? "hazır" : "kapalı (sunucu/lisans yok)"}`);
+    lines.push(`Claude: ${ctx.agent ? `hazır (${ctx.agent.label})` : "kapalı (ayar menüsü → Claude bağlantısı)"}`);
     await reply(ctx, msg.chatId, lines.join("\n"));
     return;
   }
 
-  await ctx.wa.typing(msg.chatId);
-  if (!ctx.claudeAvailable()) {
+  if (!ctx.agent) {
     await reply(
       ctx,
       msg.chatId,
-      `Merhaba ${user.name}, mesajını aldım ✅\nClaude bağlantısı henüz açık değil (sunucu hazır olunca çalışacak). Şimdilik /durum ve /yardim komutlarını kullanabilirsin.`,
+      `Merhaba ${user.name}, mesajını aldım ✅\nClaude bağlantısı henüz açık değil. Şimdilik /durum ve /yardim komutlarını kullanabilirsin.`,
     );
     return;
   }
-  // Claude ile işlem bir sonraki aşamada eklenecek.
-  await reply(ctx, msg.chatId, "Mesajını aldım. Claude ile işlem yakında bu sürüme eklenecek.");
+  if (cmd === "/yeni") {
+    ctx.agent.reset(msg.chatId);
+    await reply(ctx, msg.chatId, "Konuşma sıfırlandı.");
+    return;
+  }
+  const word = cmd.replace(/[.!\s]/g, "").toLocaleLowerCase("tr-TR");
+  if (ctx.agent.getPending(msg.chatId)) {
+    if (word === "onay" || word === "onayla" || word === "evet") {
+      if (user.role !== "yonetici") {
+        await reply(ctx, msg.chatId, "Yazma işlemini sadece yönetici onaylayabilir.");
+        return;
+      }
+      await reply(ctx, msg.chatId, await ctx.agent.confirm(msg.chatId, user));
+      return;
+    }
+    if (word === "iptal" || word === "vazgeç" || word === "hayır") {
+      await reply(ctx, msg.chatId, ctx.agent.cancel(msg.chatId));
+      return;
+    }
+  }
+
+  await ctx.wa.typing(msg.chatId);
+  await reply(ctx, msg.chatId, await ctx.agent.ask(msg.chatId, user, msg.text));
 }
