@@ -89,7 +89,11 @@ export interface AppConfig {
   masterKeyProtected: string | null;
   licenseKeyEnc: string | null;
   serverBaseUrl: string;
+  /** Güncelleme kanalı. Kullanıcı seçmediyse exe'nin kendi kanalı kullanılır (bkz. ConfigStore.channel). */
   channel: "stable" | "test";
+  channelSetByUser?: boolean;
+  /** Bot yeni sürümü kendiliğinden kursun mu? */
+  autoUpdate?: boolean;
   whatsapp: { provider: "baileys" | "cloud" };
   databases: DbConnectionConfig[];
   users: AuthorizedUser[];

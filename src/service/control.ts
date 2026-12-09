@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { appDir } from "../util/paths";
+import { appDir, EXE_PATH } from "../util/paths";
 
 /**
  * Botun arka planda çalışmasını yönetir:
@@ -87,7 +87,7 @@ export function readStatus(): BotStatus | null {
 
 function selfCommand(): { exe: string; args: string[] } {
   // Derlenmiş exe: kendisi. Geliştirme: bun + src/index.ts
-  const exe = process.execPath;
+  const exe = EXE_PATH;
   const isDev = /(^|[\\/])(bun|node)(\.exe)?$/i.test(exe);
   return isDev ? { exe, args: [process.argv[1] ?? "src/index.ts"] } : { exe, args: [] };
 }

@@ -110,6 +110,13 @@ jobs:
       - name: Arka plan çalışma testi (baslat / durum / durdur)
         run: bun run scripts/e2e-service.ts dist/wpotomasyon.exe
 
+      - name: Otomatik güncelleme testi
+        shell: bash
+        run: |
+          bun run scripts/build.ts --target bun-windows-x64 --version 0.0.1-beta.1 --outfile e2e/old.exe
+          bun run scripts/build.ts --target bun-windows-x64 --version 0.0.2-beta.1 --outfile e2e/new.exe
+          bun run scripts/e2e-update.ts e2e/old.exe e2e/new.exe 0.0.2-beta.1
+
       - name: Artifact yükle
         uses: actions/upload-artifact@v4
         with:

@@ -34,15 +34,19 @@ import { APP_CHANNEL } from "../version";
 import { clearSession, pairDevice, sessionInfo } from "../whatsapp/baileys";
 import { ApiClient } from "../api/client";
 import QRCode from "qrcode";
+import { checkForUpdate, cleanupOldExe, installUpdate, isCompiledExe } from "../update/updater";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../util/logger";
 import { APP_VERSION } from "../version";
 import { banner, color, fail, info, ok, pause } from "./ui";
 
+let availableUpdate: string | null = null;
+
 export async function runSettings() {
+  cleanupOldExe();
   const store = ConfigStore.load();
-  banner(APP_VERSION, store.data.channel);
+  banner(APP_VERSION, store.channel);
 
   if (!store.data.admin) {
     await firstSetup(store);
@@ -50,6 +54,12 @@ export async function runSettings() {
     return;
   }
 
+  if (isCompiledExe()) {
+    // Arka planda sessizce kontrol et; ana menüde gösterilir.
+    void checkForUpdate(store.channel)
+      .then((u) => (availableUpdate = u?.version ?? null))
+      .catch(() => {});
+  }
   const savesBefore = store.saveCount;
   await mainMenu(store);
   await onExit(store, store.saveCount !== savesBefore);
@@ -191,7 +201,7 @@ async function changePassword(store: ConfigStore) {
 
 async function mainMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     printStatus(store.data, store);
     const choice = await select({
       message: "Ne yapmak istiyorsun?",
@@ -202,7 +212,7 @@ async function mainMenu(store: ConfigStore) {
         { name: "Yetkili WhatsApp numaraları", value: "users" },
         { name: "WhatsApp bağlantısı", value: "wa" },
         { name: "Lisans anahtarı", value: "license" },
-        { name: `Güncelleme kanalı (${store.data.channel})`, value: "channel" },
+        { name: `Güncellemeler (${APP_VERSION}, kanal: ${store.channel})`, value: "updates" },
         { name: `Windows açılışında otomatik başlat (${autostartEnabled() ? "açık" : "kapalı"})`, value: "autostart" },
         { name: "Son logları göster", value: "logs" },
         { name: "Şifre değiştir", value: "password" },
@@ -233,8 +243,8 @@ async function mainMenu(store: ConfigStore) {
       case "license":
         await licenseMenu(store);
         break;
-      case "channel":
-        await channelMenu(store);
+      case "updates":
+        await updatesMenu(store);
         break;
       case "password":
         await changePassword(store);
@@ -259,6 +269,7 @@ function printStatus(cfg: AppConfig, store: ConfigStore) {
       console.log(`    ${d.name.padEnd(14)} ${d.connected ? color.green("bağlı") : color.red("bağlı değil")}${d.error ? color.gray(" " + d.error.slice(0, 60)) : ""}`);
     }
   }
+  if (availableUpdate) console.log(color.cyan(`  Yeni sürüm var: ${availableUpdate} (Güncellemeler menüsünden kur)`));
   const lic = store.data.licenseKeyEnc ? color.green("girildi") : color.yellow("girilmedi");
   console.log(`  Lisans         ${lic}`);
   console.log(`  Veritabanları  ${cfg.databases.length} bağlantı`);
@@ -269,7 +280,7 @@ function printStatus(cfg: AppConfig, store: ConfigStore) {
 
 async function whatsappMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold("WhatsApp bağlantısı\n"));
     const provider = store.data.whatsapp.provider;
     if (provider === "baileys") {
@@ -383,7 +394,7 @@ async function checkCloud(store: ConfigStore) {
     return;
   }
   try {
-    const api = new ApiClient(store.data.serverBaseUrl, key, store.data.channel);
+    const api = new ApiClient(store.data.serverBaseUrl, key, store.channel);
     await api.activate();
     const i = await api.whatsappInfo();
     if (i.configured) ok(`Business API tanımlı: ${i.displayPhoneNumber ?? "?"} ${i.verifiedName ?? ""} (kalite: ${i.qualityRating ?? "?"})`);
@@ -465,7 +476,7 @@ function permSummary(d: DbConnectionConfig) {
 
 async function dbMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold("Veritabanı bağlantıları\n"));
     const dbs = store.data.databases;
     const choice = await select({
@@ -612,7 +623,7 @@ async function runTest(store: ConfigStore, d: DbConnectionConfig) {
 
 async function dbDetail(store: ConfigStore, d: DbConnectionConfig) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold(`${d.name}  ·  ${DB_TYPE_LABELS[d.type]}`));
     console.log(color.gray(d.type === "sqlite" ? d.filePath ?? "" : `${d.host}:${d.port} / ${d.database}`));
     if (d.type === "mssql") {
@@ -727,7 +738,7 @@ const ROLE_LABELS: Record<Role, string> = {
 
 async function usersMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold("Yetkili WhatsApp numaraları\n"));
     info("Listede olmayan numaralardan gelen mesajlara cevap verilmez.\n");
     const users = store.data.users;
@@ -810,17 +821,88 @@ async function licenseMenu(store: ConfigStore) {
   }
 }
 
-async function channelMenu(store: ConfigStore) {
-  store.data.channel = (await select({
-    message: "Güncelleme kanalı:",
-    default: store.data.channel,
-    choices: [
-      { name: "stable (tüm müşteriler, önerilen)", value: "stable" },
-      { name: "test (deneme sürümleri)", value: "test" },
-    ],
-  })) as "stable" | "test";
-  store.save();
-  log.audit("Güncelleme kanalı değişti", { channel: store.data.channel });
+async function updatesMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.channel);
+    console.log(color.bold("Güncellemeler\n"));
+    console.log(`  Bu sürüm              ${APP_VERSION}`);
+    console.log(`  Kanal                 ${store.channel}${store.data.channelSetByUser ? "" : color.gray(" (exe'nin kanalı)")}`);
+    console.log(`  Otomatik güncelleme   ${store.autoUpdate ? color.green("açık") : color.yellow("kapalı")}`);
+    info("\n  Bot açıkken 6 saatte bir yeni sürüm kontrol edilir ve kendiliğinden kurulur.\n");
+    const choice = await select({
+      message: "İşlem:",
+      choices: [
+        { name: "Şimdi kontrol et ve güncelle", value: "check" },
+        { name: "Kanal değiştir", value: "channel" },
+        { name: `Otomatik güncellemeyi ${store.autoUpdate ? "kapat" : "aç"}`, value: "auto" },
+        { name: "‹ Geri", value: "back" },
+      ],
+    });
+    if (choice === "back") return;
+    if (choice === "channel") {
+      store.data.channel = (await select({
+        message: "Güncelleme kanalı:",
+        default: store.channel,
+        choices: [
+          { name: "stable (tüm müşteriler, önerilen)", value: "stable" },
+          { name: "test (deneme sürümleri)", value: "test" },
+        ],
+      })) as "stable" | "test";
+      store.data.channelSetByUser = true;
+      store.save();
+      log.audit("Güncelleme kanalı değişti", { channel: store.data.channel });
+    }
+    if (choice === "auto") {
+      store.data.autoUpdate = !store.autoUpdate;
+      store.save();
+      log.audit("Otomatik güncelleme değişti", { autoUpdate: store.data.autoUpdate });
+    }
+    if (choice === "check") {
+      const updated = await updateNow(store);
+      if (updated) {
+        console.log(color.yellow("\nYeni sürüm kuruldu. Ayar menüsünü kapatıp exe'yi yeniden aç."));
+        await pause();
+        process.exit(0);
+      }
+      await pause();
+    }
+  }
+}
+
+/** Menüden elle güncelleme. Kurulduysa true döner. */
+async function updateNow(store: ConfigStore): Promise<boolean> {
+  if (!isCompiledExe()) {
+    info("Geliştirme modunda güncelleme yapılmaz.");
+    return false;
+  }
+  info("Yeni sürüm kontrol ediliyor...");
+  let u;
+  try {
+    u = await checkForUpdate(store.channel);
+  } catch (e) {
+    fail((e as Error).message);
+    return false;
+  }
+  if (!u) {
+    ok(`En güncel sürümü kullanıyorsun (${APP_VERSION}).`);
+    return false;
+  }
+  if (!(await confirm({ message: `Yeni sürüm var: ${u.version}. Kurulsun mu?`, default: true }))) return false;
+  const wasRunning = !!runningPid();
+  if (wasRunning) {
+    info("Bot durduruluyor...");
+    await stopBackground();
+  }
+  try {
+    await installUpdate(u);
+    ok(`${u.version} kuruldu.`);
+  } catch (e) {
+    fail(`Güncelleme başarısız: ${(e as Error).message}`);
+    if (wasRunning) await startBot();
+    return false;
+  }
+  if (wasRunning) await startBot(); // yeni exe ile başlar
+  return true;
 }
 
 async function serverMenu(store: ConfigStore) {

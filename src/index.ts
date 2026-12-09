@@ -12,6 +12,7 @@ Kullanım:
   wpotomasyon.exe baslat     Botu arka planda başlatır
   wpotomasyon.exe durdur     Arka plandaki botu durdurur
   wpotomasyon.exe durum      Botun durumunu gösterir
+  wpotomasyon.exe guncelle   Yeni sürüm varsa indirip kurar
   wpotomasyon.exe run        Botu bu pencerede çalıştırır
   wpotomasyon.exe --version  Sürümü gösterir
 `;
@@ -66,6 +67,30 @@ async function main() {
       const s = readStatus();
       console.log(`Bot çalışıyor (PID ${pid}).`);
       if (s) console.log(JSON.stringify(s, null, 2));
+      return;
+    }
+    case "guncelle":
+    case "update": {
+      const { ConfigStore } = await import("./config/store");
+      const { checkForUpdate, installUpdate, isCompiledExe } = await import("./update/updater");
+      if (!isCompiledExe()) {
+        console.log("Geliştirme modunda güncelleme yapılmaz.");
+        return;
+      }
+      const store = ConfigStore.load();
+      const u = await checkForUpdate(store.channel);
+      if (!u) {
+        console.log(`En güncel sürüm kullanılıyor (${APP_VERSION}).`);
+        return;
+      }
+      const wasRunning = !!runningPid();
+      if (wasRunning) await stopBackground();
+      await installUpdate(u);
+      console.log(`Güncellendi: ${APP_VERSION} → ${u.version}`);
+      if (wasRunning) {
+        const r = await startBackground();
+        console.log(r.ok ? `Bot yeni sürümle başladı (PID ${r.pid}).` : `Bot başlatılamadı: ${r.error}`);
+      }
       return;
     }
     case "wa-qr-test": {

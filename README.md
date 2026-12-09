@@ -74,6 +74,15 @@ Etiket atmak: `git tag v0.1.0 && git push origin v0.1.0`
 Etiket atmadan yayınlamak: GitHub → Actions → Build → **Run workflow** → `release_version` alanına
 `0.1.0-beta.2` (test kanalı) veya `0.1.0` (stable) yaz.
 
+## Otomatik güncelleme
+
+- Kaynak: bu reponun GitHub Releases sayfası.
+- Kanal: `stable` (normal sürümler) veya `test` (beta dahil). Varsayılan, exe'nin kendi kanalı; menüden değiştirilebilir.
+- Bot açıkken ilk kontrol 1 dk sonra, sonra 6 saatte bir yapılır. Yeni sürüm indirilir, SHA-256 doğrulanır,
+  exe değiştirilir ve bot yeni sürümle yeniden başlar. Eski exe `.old` olarak kalır, sonraki açılışta silinir.
+- Elle: menü → Güncellemeler, veya `wpotomasyon.exe guncelle`.
+- Menüden kapatılabilir (otomatik güncelleme açık/kapalı).
+
 ## Sunucu
 
 Claude çağrıları ve lisans kontrolü `https://wpotomasyon.tunahansirin.com/api/v1` üzerinden yapılır.

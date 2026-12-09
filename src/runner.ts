@@ -1,7 +1,8 @@
 import { ApiClient, ApiError } from "./api/client";
 import { ConfigStore } from "./config/store";
 import { DbManager } from "./db/manager";
-import { acquireLock, detachConsole, releaseLock, runningPid, writeStatus } from "./service/control";
+import { acquireLock, detachConsole, releaseLock, runningPid, startBackground, writeStatus } from "./service/control";
+import { checkForUpdate, cleanupOldExe, installUpdate, isCompiledExe } from "./update/updater";
 import { log, pruneOldLogs, setConsoleLogging } from "./util/logger";
 import { handleMessage, type BotContext } from "./bot/handler";
 import { APP_CHANNEL, APP_VERSION } from "./version";
@@ -42,6 +43,7 @@ export async function runBot(opts: { background?: boolean } = {}) {
   }
 
   pruneOldLogs();
+  cleanupOldExe();
   log.info(`WP Otomasyon ${APP_VERSION} başlıyor${background ? " (arka plan)" : ""}`);
 
   if (!ConfigStore.exists()) {
@@ -75,7 +77,7 @@ export async function runBot(opts: { background?: boolean } = {}) {
     });
   status();
 
-  const api = licenseKey ? new ApiClient(store.data.serverBaseUrl, licenseKey, store.data.channel) : null;
+  const api = licenseKey ? new ApiClient(store.data.serverBaseUrl, licenseKey, store.channel) : null;
   if (api) {
     try {
       const lic = await api.activate();
@@ -138,6 +140,33 @@ export async function runBot(opts: { background?: boolean } = {}) {
   await beat();
   setInterval(beat, HEARTBEAT_MS);
   setInterval(status, STATUS_MS);
+
+  // Otomatik güncelleme: ilk kontrol 1 dk sonra, sonra 6 saatte bir.
+  let updating = false;
+  const autoUpdate = async () => {
+    if (updating || !store.autoUpdate || !isCompiledExe()) return;
+    updating = true;
+    try {
+      const u = await checkForUpdate(store.channel);
+      if (!u) return;
+      log.info(`Yeni sürüm bulundu: ${u.version}. Kuruluyor...`);
+      await installUpdate(u);
+      // Yeni exe'yi başlatmadan önce WhatsApp ve veritabanı bağlantılarını bırak.
+      await wa?.stop();
+      await dbs.closeAll();
+      releaseLock();
+      const r = await startBackground();
+      if (r.ok) log.info(`Yeni sürüm başlatıldı (PID ${r.pid}). Eski süreç kapanıyor.`);
+      else log.error(`Yeni sürüm başlatılamadı: ${r.error}`);
+      process.exit(0);
+    } catch (e) {
+      log.warn(`Güncelleme yapılamadı: ${(e as Error).message}`);
+    } finally {
+      updating = false;
+    }
+  };
+  setTimeout(() => void autoUpdate(), Number(process.env.WPO_UPDATE_FIRST_DELAY_MS ?? 60_000));
+  setInterval(() => void autoUpdate(), 6 * 60 * 60_000);
 
   log.info("Hazır.");
 

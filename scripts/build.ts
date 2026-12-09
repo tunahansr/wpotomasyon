@@ -22,7 +22,7 @@ const channel = values.channel === "stable" ? "stable" : "test";
 const isWindows = (values.target ?? process.platform).includes("windows") || process.platform === "win32";
 const outfile = values.outfile ?? `dist/wpotomasyon${isWindows ? ".exe" : ""}`;
 
-mkdirSync("dist", { recursive: true });
+mkdirSync(outfile.replace(/[\\/][^\\/]*$/, "") || ".", { recursive: true });
 
 const args = [
   "build",
