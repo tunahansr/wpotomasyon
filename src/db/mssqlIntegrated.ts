@@ -7,68 +7,111 @@ import { groupColumns, type DbAdapter, type QueryOptions, type QueryResult } fro
  *
  * Node tarafındaki sürücü (tedious) bunu desteklemediği için, Windows'ta her zaman bulunan
  * .NET `System.Data.SqlClient` kullanılır. Arka planda tek bir PowerShell süreci açılır,
- * bağlantıyı açık tutar ve sorguları satır satır JSON olarak alıp verir.
+ * küçük bir C# sınıfını derleyip çalıştırır; bu sınıf bağlantıyı açık tutar ve sorguları
+ * satır satır JSON olarak alıp verir.
  *
  * Giriş, exe'yi çalıştıran Windows hesabıyla yapılır. Bot Windows servisi olarak
  * çalışıyorsa servisin hesabı kullanılır.
  */
 
-const HELPER = String.raw`
-$ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
-$utf8 = New-Object System.Text.UTF8Encoding $false
-$stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
-$stdout = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
-$stdout.AutoFlush = $true
-function Send($o) { $stdout.WriteLine((ConvertTo-Json -InputObject $o -Depth 6 -Compress)) }
-try {
-  $conn = New-Object System.Data.SqlClient.SqlConnection($env:WPO_MSSQL_CS)
-  $conn.Open()
-  Send @{ ready = $true }
-} catch {
-  Send @{ ready = $false; error = $_.Exception.Message }
-  exit 1
-}
-while ($true) {
-  $line = $stdin.ReadLine()
-  if ($line -eq $null -or $line -eq 'EXIT') { break }
-  $id = $null
-  try {
-    $req = ConvertFrom-Json $line
-    $id = $req.id
-    $cmd = $conn.CreateCommand()
-    $cmd.CommandText = $req.sql
-    $cmd.CommandTimeout = [int]$req.timeoutSec
-    $r = $cmd.ExecuteReader()
-    $cols = New-Object System.Collections.ArrayList
-    for ($i = 0; $i -lt $r.FieldCount; $i++) {
-      $n = $r.GetName($i); if ([string]::IsNullOrEmpty($n)) { $n = "col$i" }
-      [void]$cols.Add($n)
+// Sorguları çalıştıran küçük C# yardımcı sınıfı. PowerShell Add-Type ile derlenir
+// (.NET Framework her Windows'ta var). Hata yönetimi ve JSON tamamen .NET içinde yapılır;
+// PowerShell'in hata mekanizması yavaş olduğu için kullanılmaz.
+const HELPER_CS = String.raw`
+using System;
+using System.Collections.Generic;
+using System.Data.SqlClient;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+public static class WpoSqlHelper {
+  public static void Run(string cs) {
+    var utf8 = new UTF8Encoding(false);
+    var input = new StreamReader(Console.OpenStandardInput(), utf8);
+    var output = new StreamWriter(Console.OpenStandardOutput(), utf8);
+    output.AutoFlush = true;
+    var json = new JavaScriptSerializer();
+    json.MaxJsonLength = int.MaxValue;
+    SqlConnection conn;
+    try {
+      conn = new SqlConnection(cs);
+      conn.Open();
+      output.WriteLine(json.Serialize(new Dictionary<string, object> { { "ready", true } }));
+    } catch (Exception e) {
+      output.WriteLine(json.Serialize(new Dictionary<string, object> { { "ready", false }, { "error", e.Message } }));
+      return;
     }
-    $rows = New-Object System.Collections.ArrayList
-    $truncated = $false
-    while ($r.Read()) {
-      if ($rows.Count -ge [int]$req.maxRows) { $truncated = $true; break }
-      $o = [ordered]@{}
-      for ($i = 0; $i -lt $r.FieldCount; $i++) {
-        $v = $r.GetValue($i)
-        if ($v -is [System.DBNull]) { $v = $null }
-        elseif ($v -is [datetime]) { $v = $v.ToString('yyyy-MM-dd HH:mm:ss.fff') }
-        elseif ($v -is [datetimeoffset]) { $v = $v.ToString('o') }
-        elseif ($v -is [byte[]]) { $v = '<binary ' + $v.Length + ' byte>' }
-        elseif ($v -is [decimal] -or $v -is [guid] -or $v -is [timespan]) { $v = $v.ToString() }
-        $o[$cols[$i]] = $v
+    string line;
+    while ((line = input.ReadLine()) != null && line != "EXIT") {
+      object id = null;
+      var res = new Dictionary<string, object>();
+      try {
+        var req = json.Deserialize<Dictionary<string, object>>(line);
+        id = req["id"];
+        int maxRows = Convert.ToInt32(req["maxRows"]);
+        using (var cmd = conn.CreateCommand()) {
+          cmd.CommandText = (string)req["sql"];
+          cmd.CommandTimeout = Convert.ToInt32(req["timeoutSec"]);
+          using (var r = cmd.ExecuteReader()) {
+            var rows = new List<object>();
+            bool truncated = false;
+            bool hasRows = r.FieldCount > 0;
+            if (hasRows) {
+              var cols = new string[r.FieldCount];
+              for (int i = 0; i < r.FieldCount; i++) {
+                var n = r.GetName(i);
+                cols[i] = string.IsNullOrEmpty(n) ? "col" + i : n;
+              }
+              while (r.Read()) {
+                if (rows.Count >= maxRows) { truncated = true; break; }
+                var o = new Dictionary<string, object>();
+                for (int i = 0; i < r.FieldCount; i++) o[cols[i]] = Conv(r.GetValue(i));
+                rows.Add(o);
+              }
+            }
+            r.Close();
+            res["ok"] = true;
+            res["hasRows"] = hasRows;
+            res["rows"] = rows;
+            res["truncated"] = truncated;
+            res["affected"] = r.RecordsAffected;
+          }
+        }
+      } catch (Exception e) {
+        res.Clear();
+        res["ok"] = false;
+        res["error"] = e.Message;
       }
-      [void]$rows.Add($o)
+      res["id"] = id;
+      output.WriteLine(json.Serialize(res));
     }
-    $hasRows = $r.FieldCount -gt 0
-    $r.Close()
-    Send @{ id = $id; ok = $true; hasRows = $hasRows; rows = $rows; truncated = $truncated; affected = $r.RecordsAffected }
-  } catch {
-    Send @{ id = $id; ok = $false; error = $_.Exception.Message }
+    conn.Close();
+  }
+
+  static object Conv(object v) {
+    if (v == null || v is DBNull) return null;
+    if (v is DateTime) return ((DateTime)v).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
+    if (v is DateTimeOffset) return ((DateTimeOffset)v).ToString("o", CultureInfo.InvariantCulture);
+    if (v is byte[]) return "<binary " + ((byte[])v).Length + " byte>";
+    if (v is decimal || v is Guid || v is TimeSpan) return Convert.ToString(v, CultureInfo.InvariantCulture);
+    if (v is long && Math.Abs((long)v) > 9007199254740991L) return Convert.ToString(v, CultureInfo.InvariantCulture);
+    return v;
   }
 }
-$conn.Close()
+`;
+
+const HELPER_PS = String.raw`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try {
+  Add-Type -ReferencedAssemblies System.Data, System.Web.Extensions -TypeDefinition $env:WPO_HELPER_CS
+} catch {
+  [Console]::Out.WriteLine('{"ready":false,"error":"Yardımcı derlenemedi"}')
+  exit 1
+}
+[WpoSqlHelper]::Run($env:WPO_MSSQL_CS)
 `;
 
 interface HelperResponse {
@@ -114,7 +157,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
     if (process.platform !== "win32") {
       throw new Error("Parolasız Windows girişi sadece Windows'ta çalışır.");
     }
-    const encoded = Buffer.from(HELPER, "utf16le").toString("base64");
+    const encoded = Buffer.from(HELPER_PS, "utf16le").toString("base64");
     this.proc = Bun.spawn(
       [
         "powershell.exe",
@@ -131,7 +174,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
         stdin: "pipe",
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, WPO_MSSQL_CS: buildConnectionString(this.cfg) },
+        env: { ...process.env, WPO_MSSQL_CS: buildConnectionString(this.cfg), WPO_HELPER_CS: HELPER_CS },
       },
     );
     const ready = new Promise<HelperResponse>((resolve) => (this.readyWaiter = { resolve }));
