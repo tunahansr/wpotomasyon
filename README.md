@@ -23,6 +23,7 @@ Exe'nin yanında oluşan dosyalar:
 ## Veritabanları ve yetkiler
 
 - MSSQL, MySQL/MariaDB, PostgreSQL, SQLite. Aynı anda birden fazla bağlantı, farklı tiplerde.
+- MSSQL için iki giriş tipi: SQL Server girişi veya Windows girişi (NTLM: alan adı + Windows kullanıcı adı + parola).
 - Her bağlantıya ayrı yetki: okuma, ekleme, güncelleme, silme.
 - CREATE / ALTER / DROP / TRUNCATE her zaman yasak.
 - UPDATE / DELETE için WHERE zorunlu. Tek seferde tek komut.

@@ -42,6 +42,14 @@ export interface DbConnectionConfig {
   passwordEnc?: string;
   /** Sadece SQLite için. */
   filePath?: string;
+  /**
+   * MSSQL kimlik doğrulama:
+   * - "sql": SQL Server kullanıcı adı/parola
+   * - "windows": Windows hesabı (NTLM). Alan adı + Windows kullanıcı adı + Windows parolası.
+   */
+  authType?: "sql" | "windows";
+  /** MSSQL Windows girişi için alan adı (domain) veya bilgisayar adı. */
+  domain?: string;
   /** MSSQL: TLS kullan. */
   encrypt?: boolean;
   /** MSSQL: kendinden imzalı sertifikaya güven. */

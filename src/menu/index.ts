@@ -284,9 +284,38 @@ async function dbForm(store: ConfigStore, existing?: DbConnectionConfig): Promis
     (await number({ message: "Port:", default: existing?.port ?? DEFAULT_PORTS[type], min: 1, max: 65535 })) ??
     DEFAULT_PORTS[type];
   base.database = await input({ message: "Veritabanı adı:", default: existing?.database });
-  base.user = await input({ message: "Kullanıcı adı:", default: existing?.user });
+
+  if (type === "mssql") {
+    base.authType = (await select({
+      message: "Kimlik doğrulama:",
+      default: existing?.authType ?? "sql",
+      choices: [
+        { name: "SQL Server girişi (kullanıcı adı + parola)", value: "sql" },
+        { name: "Windows girişi (alan adı\\kullanıcı + Windows parolası)", value: "windows" },
+      ],
+    })) as "sql" | "windows";
+  } else {
+    delete base.authType;
+  }
+  const windowsAuth = type === "mssql" && base.authType === "windows";
+
+  if (windowsAuth) {
+    info("Windows girişi NTLM ile yapılır. Windows hesabının parolası gerekir.");
+    base.domain = await input({
+      message: "Alan adı (domain) veya bilgisayar adı:",
+      default: existing?.domain ?? process.env.USERDOMAIN ?? "",
+    });
+    base.user = await input({
+      message: "Windows kullanıcı adı:",
+      default: existing?.user ?? process.env.USERNAME ?? "",
+    });
+  } else {
+    delete base.domain;
+    base.user = await input({ message: "Kullanıcı adı:", default: existing?.user });
+  }
   const pw = await password({
-    message: existing ? "Parola (değiştirmeyeceksen boş bırak):" : "Parola:",
+    message:
+      (windowsAuth ? "Windows parolası" : "Parola") + (existing ? " (değiştirmeyeceksen boş bırak):" : ":"),
     mask: "*",
   });
   if (pw) base.passwordEnc = store.seal(pw);
@@ -313,6 +342,11 @@ async function dbDetail(store: ConfigStore, d: DbConnectionConfig) {
     banner(APP_VERSION, store.data.channel);
     console.log(color.bold(`${d.name}  ·  ${DB_TYPE_LABELS[d.type]}`));
     console.log(color.gray(d.type === "sqlite" ? d.filePath ?? "" : `${d.host}:${d.port} / ${d.database}`));
+    if (d.type === "mssql") {
+      console.log(
+        color.gray(d.authType === "windows" ? `Windows girişi: ${d.domain ? d.domain + "\\" : ""}${d.user}` : `SQL girişi: ${d.user}`),
+      );
+    }
     console.log();
     console.log(`  Yetkiler        ${permSummary(d)}`);
     console.log(`  Yapı değiştirme ${color.gray("her zaman yasak (CREATE, ALTER, DROP, TRUNCATE)")}`);

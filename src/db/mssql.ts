@@ -11,12 +11,23 @@ export class MsSqlAdapter implements DbAdapter {
   ) {}
 
   async connect() {
+    const windows = this.cfg.authType === "windows";
     this.pool = new sql.ConnectionPool({
       server: this.cfg.host ?? "localhost",
       port: this.cfg.port,
       database: this.cfg.database,
-      user: this.cfg.user,
-      password: this.password ?? undefined,
+      ...(windows
+        ? {
+            authentication: {
+              type: "ntlm",
+              options: {
+                domain: this.cfg.domain ?? "",
+                userName: this.cfg.user ?? "",
+                password: this.password ?? "",
+              },
+            },
+          }
+        : { user: this.cfg.user, password: this.password ?? undefined }),
       connectionTimeout: 10_000,
       requestTimeout: this.cfg.timeoutSec * 1000,
       pool: { max: 4, min: 0 },
