@@ -28,6 +28,7 @@ import {
   runningPid,
   startBackground,
   stopBackground,
+  openMenuWindow,
 } from "../service/control";
 import { paths } from "../util/paths";
 import { APP_CHANNEL } from "../version";
@@ -918,8 +919,13 @@ async function updatesMenu(store: ConfigStore) {
     if (choice === "check") {
       const updated = await updateNow(store);
       if (updated) {
-        console.log(color.yellow("\nYeni sürüm kuruldu. Ayar menüsünü kapatıp exe'yi yeniden aç."));
-        await pause();
+        if (openMenuWindow()) {
+          ok("Menü yeni sürümle yeni pencerede açılıyor. Bu pencere kapanacak.");
+          await Bun.sleep(1500);
+        } else {
+          console.log(color.yellow("\nYeni sürüm kuruldu. Exe'yi yeniden aç."));
+          await pause();
+        }
         process.exit(0);
       }
       await pause();
@@ -959,7 +965,7 @@ async function updateNow(store: ConfigStore): Promise<boolean> {
     if (wasRunning) await startBot();
     return false;
   }
-  if (wasRunning) await startBot(); // yeni exe ile başlar
+  await startBot(); // yeni exe ile başlar
   return true;
 }
 

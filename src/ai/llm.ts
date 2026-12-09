@@ -17,7 +17,7 @@ export interface LlmClient {
   create(req: LlmRequest): Promise<Anthropic.Beta.BetaMessage>;
 }
 
-const MAX_TOKENS = 4000;
+const MAX_TOKENS = 3000;
 
 export class ProxyLlm implements LlmClient {
   readonly label = "sunucu üzerinden";

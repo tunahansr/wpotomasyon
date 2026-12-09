@@ -121,6 +121,16 @@ export async function startBackground(): Promise<{ ok: boolean; pid?: number; er
   return { ok: false, error: "Bot başlamadı. Ayrıntı için log klasörüne bak." };
 }
 
+/** Ayar menüsünü (yeni exe ile) yeni bir konsol penceresinde açar. Sadece Windows. */
+export function openMenuWindow(): boolean {
+  if (process.platform !== "win32") return false;
+  const { exe, args } = selfCommand();
+  const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
+  const ps = `Start-Process -FilePath ${quote(exe)} -ArgumentList ${[...args, "ayar"].map(quote).join(",")} -WorkingDirectory ${quote(appDir())}`;
+  const encoded = Buffer.from(ps, "utf16le").toString("base64");
+  return Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]).exitCode === 0;
+}
+
 export async function stopBackground(): Promise<boolean> {
   const pid = runningPid();
   if (!pid) return true;
