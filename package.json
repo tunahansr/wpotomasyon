@@ -1,0 +1,28 @@
+{
+  "name": "wpotomasyon",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "WhatsApp + Claude + veritabanı otomasyon exe'si",
+  "scripts": {
+    "dev": "bun run src/index.ts",
+    "ayar": "bun run src/index.ts ayar",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build:win": "bun run scripts/build.ts --target bun-windows-x64",
+    "build:local": "bun run scripts/build.ts"
+  },
+  "dependencies": {
+    "@inquirer/prompts": "^8.0.0",
+    "mssql": "^12.0.0",
+    "mysql2": "^3.15.0",
+    "node-sql-parser": "^5.3.0",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/mssql": "^9.1.7",
+    "@types/pg": "^8.15.0",
+    "typescript": "^5.9.0"
+  }
+}

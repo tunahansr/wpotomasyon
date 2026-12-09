@@ -1,0 +1,522 @@
+import { checkbox, confirm, input, number, password, select } from "@inquirer/prompts";
+import { randomUUID } from "node:crypto";
+import {
+  DB_TYPE_LABELS,
+  DEFAULT_PERMISSIONS,
+  DEFAULT_PORTS,
+  type AppConfig,
+  type DbConnectionConfig,
+  type DbType,
+  type Role,
+} from "../config/schema";
+import {
+  attemptLogin,
+  hashSecret,
+  isLocked,
+  MIN_PASSWORD_LENGTH,
+  newRecoveryCode,
+  normalizeRecoveryCode,
+  verifySecret,
+} from "../config/password";
+import { ConfigStore } from "../config/store";
+import { testConnection } from "../db/manager";
+import { log } from "../util/logger";
+import { APP_VERSION } from "../version";
+import { banner, color, fail, info, ok, pause } from "./ui";
+
+export async function runSettings() {
+  const store = ConfigStore.load();
+  banner(APP_VERSION, store.data.channel);
+
+  if (!store.data.admin) {
+    await firstSetup(store);
+  } else if (!(await login(store))) {
+    return;
+  }
+
+  await mainMenu(store);
+}
+
+// ───────────────────────── Şifre ─────────────────────────
+
+async function askNewPassword(): Promise<string> {
+  for (;;) {
+    const p1 = await password({
+      message: "Yeni yönetici şifresi:",
+      mask: "*",
+      validate: (v) => v.length >= MIN_PASSWORD_LENGTH || `En az ${MIN_PASSWORD_LENGTH} karakter olmalı.`,
+    });
+    const p2 = await password({ message: "Şifreyi tekrar gir:", mask: "*" });
+    if (p1 === p2) return p1;
+    fail("Şifreler aynı değil. Tekrar dene.");
+  }
+}
+
+function showRecoveryCode(code: string) {
+  console.log();
+  console.log(color.yellow("  KURTARMA KODU (bir yere not et, bir daha gösterilmeyecek):"));
+  console.log(color.bold("  " + code));
+  console.log(color.gray("  Şifreni unutursan bu kodla yeni şifre belirleyebilirsin.\n"));
+}
+
+async function firstSetup(store: ConfigStore) {
+  console.log(color.bold("İlk kurulum. Önce bu menü için bir yönetici şifresi belirle.\n"));
+  const pw = await askNewPassword();
+  const code = newRecoveryCode();
+  store.data.admin = {
+    passwordHash: hashSecret(pw),
+    recoveryHash: hashSecret(code.replace(/-/g, "")),
+    failedAttempts: 0,
+    lockedUntil: null,
+  };
+  store.save();
+  ok("Şifre kaydedildi.");
+  showRecoveryCode(code);
+  log.audit("Yönetici şifresi oluşturuldu");
+  await pause();
+}
+
+async function login(store: ConfigStore): Promise<boolean> {
+  const admin = store.data.admin!;
+  for (;;) {
+    if (isLocked(admin)) {
+      const mins = Math.ceil((Date.parse(admin.lockedUntil!) - Date.now()) / 60_000);
+      fail(`Çok fazla hatalı deneme. Menü ${mins} dakika kilitli.`);
+      const useCode = await confirm({ message: "Kurtarma koduyla şifre sıfırlamak ister misin?", default: false });
+      if (useCode) return recover(store);
+      return false;
+    }
+    const pw = await password({ message: "Yönetici şifresi (unuttuysan boş bırak):", mask: "*" });
+    if (pw === "") {
+      const useCode = await confirm({ message: "Kurtarma koduyla şifre sıfırlamak ister misin?", default: true });
+      if (useCode) return recover(store);
+      continue;
+    }
+    const r = attemptLogin(admin, pw);
+    store.save();
+    if (r === "ok") {
+      log.audit("Ayar menüsüne giriş yapıldı");
+      return true;
+    }
+    log.audit("Hatalı ayar menüsü şifresi");
+    if (r === "wrong") fail("Şifre yanlış.");
+  }
+}
+
+async function recover(store: ConfigStore): Promise<boolean> {
+  const admin = store.data.admin!;
+  const code = await input({ message: "Kurtarma kodu:" });
+  const normalized = normalizeRecoveryCode(code).replace(/-/g, "");
+  if (!verifySecret(normalized, admin.recoveryHash)) {
+    fail("Kurtarma kodu yanlış.");
+    log.audit("Hatalı kurtarma kodu");
+    return false;
+  }
+  const pw = await askNewPassword();
+  const newCode = newRecoveryCode();
+  admin.passwordHash = hashSecret(pw);
+  admin.recoveryHash = hashSecret(newCode.replace(/-/g, ""));
+  admin.failedAttempts = 0;
+  admin.lockedUntil = null;
+  store.save();
+  ok("Yeni şifre kaydedildi. Eski kurtarma kodu artık geçersiz.");
+  showRecoveryCode(newCode);
+  log.audit("Şifre kurtarma koduyla sıfırlandı");
+  await pause();
+  return true;
+}
+
+async function changePassword(store: ConfigStore) {
+  const current = await password({ message: "Mevcut şifre:", mask: "*" });
+  if (!verifySecret(current, store.data.admin!.passwordHash)) {
+    fail("Mevcut şifre yanlış.");
+    return;
+  }
+  const pw = await askNewPassword();
+  store.data.admin!.passwordHash = hashSecret(pw);
+  store.save();
+  ok("Şifre değiştirildi.");
+  log.audit("Yönetici şifresi değiştirildi");
+}
+
+// ───────────────────────── Ana menü ─────────────────────────
+
+async function mainMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.data.channel);
+    printStatus(store.data, store);
+    const choice = await select({
+      message: "Ne yapmak istiyorsun?",
+      pageSize: 12,
+      choices: [
+        { name: "Veritabanı bağlantıları ve yetkileri", value: "db" },
+        { name: "Yetkili WhatsApp numaraları", value: "users" },
+        { name: "WhatsApp bağlantısı", value: "wa" },
+        { name: "Lisans anahtarı", value: "license" },
+        { name: `Güncelleme kanalı (${store.data.channel})`, value: "channel" },
+        { name: "Şifre değiştir", value: "password" },
+        { name: "Gelişmiş: sunucu adresi", value: "server" },
+        { name: "Çıkış", value: "exit" },
+      ],
+    });
+    switch (choice) {
+      case "db":
+        await dbMenu(store);
+        break;
+      case "users":
+        await usersMenu(store);
+        break;
+      case "wa":
+        info("WhatsApp bağlantısı bir sonraki sürümde bu menüye eklenecek (QR kod burada görünecek).");
+        await pause();
+        break;
+      case "license":
+        await licenseMenu(store);
+        break;
+      case "channel":
+        await channelMenu(store);
+        break;
+      case "password":
+        await changePassword(store);
+        await pause();
+        break;
+      case "server":
+        await serverMenu(store);
+        break;
+      case "exit":
+        console.log(color.gray("Çıkıldı."));
+        return;
+    }
+  }
+}
+
+function printStatus(cfg: AppConfig, store: ConfigStore) {
+  const lic = store.data.licenseKeyEnc ? color.green("girildi") : color.yellow("girilmedi");
+  console.log(`  Lisans         ${lic}`);
+  console.log(`  Veritabanları  ${cfg.databases.length} bağlantı`);
+  console.log(`  Yetkililer     ${cfg.users.length} numara\n`);
+}
+
+// ───────────────────────── Veritabanları ─────────────────────────
+
+function permSummary(d: DbConnectionConfig) {
+  const p = d.permissions;
+  const parts = [p.read && "okuma", p.insert && "ekleme", p.update && "güncelleme", p.delete && "silme"].filter(Boolean);
+  return parts.length ? parts.join(", ") : "yetki yok";
+}
+
+async function dbMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.data.channel);
+    console.log(color.bold("Veritabanı bağlantıları\n"));
+    const dbs = store.data.databases;
+    const choice = await select({
+      message: dbs.length ? "Bir bağlantı seç:" : "Henüz bağlantı yok.",
+      pageSize: 15,
+      choices: [
+        ...dbs.map((d) => ({
+          name: `${d.name.padEnd(16)} ${DB_TYPE_LABELS[d.type].padEnd(16)} ${color.gray(permSummary(d))}`,
+          value: d.id,
+        })),
+        { name: color.cyan("+ Yeni bağlantı ekle"), value: "__add" },
+        { name: "‹ Geri", value: "__back" },
+      ],
+    });
+    if (choice === "__back") return;
+    if (choice === "__add") {
+      const d = await dbForm(store);
+      if (d) {
+        store.data.databases.push(d);
+        store.save();
+        ok(`"${d.name}" eklendi.`);
+        log.audit("Veritabanı bağlantısı eklendi", { name: d.name, type: d.type });
+        if (await confirm({ message: "Bağlantıyı şimdi test edelim mi?", default: true })) await runTest(store, d);
+        await pause();
+      }
+      continue;
+    }
+    const d = dbs.find((x) => x.id === choice);
+    if (d) await dbDetail(store, d);
+  }
+}
+
+async function dbForm(store: ConfigStore, existing?: DbConnectionConfig): Promise<DbConnectionConfig | null> {
+  const type = (await select({
+    message: "Veritabanı tipi:",
+    default: existing?.type,
+    choices: (Object.keys(DB_TYPE_LABELS) as DbType[]).map((t) => ({ name: DB_TYPE_LABELS[t], value: t })),
+  })) as DbType;
+
+  const name = await input({
+    message: "Bağlantı adı (örnek: muhasebe):",
+    default: existing?.name,
+    validate: (v) => {
+      if (!/^[a-z0-9_]{2,32}$/.test(v)) return "Sadece küçük harf, rakam ve _ (2-32 karakter).";
+      const clash = store.data.databases.some((d) => d.name === v && d.id !== existing?.id);
+      return clash ? "Bu adda bir bağlantı zaten var." : true;
+    },
+  });
+
+  const base: DbConnectionConfig = existing
+    ? { ...existing, type, name }
+    : {
+        id: randomUUID(),
+        name,
+        type,
+        permissions: { ...DEFAULT_PERMISSIONS },
+        allowedTables: [],
+        hiddenColumns: [],
+        maxRows: 200,
+        timeoutSec: 15,
+      };
+
+  if (type === "sqlite") {
+    base.filePath = await input({ message: "SQLite dosya yolu:", default: existing?.filePath });
+    delete base.host;
+    delete base.port;
+    delete base.user;
+    delete base.passwordEnc;
+    return base;
+  }
+
+  base.host = await input({ message: "Sunucu (IP veya ad):", default: existing?.host ?? "localhost" });
+  base.port =
+    (await number({ message: "Port:", default: existing?.port ?? DEFAULT_PORTS[type], min: 1, max: 65535 })) ??
+    DEFAULT_PORTS[type];
+  base.database = await input({ message: "Veritabanı adı:", default: existing?.database });
+  base.user = await input({ message: "Kullanıcı adı:", default: existing?.user });
+  const pw = await password({
+    message: existing ? "Parola (değiştirmeyeceksen boş bırak):" : "Parola:",
+    mask: "*",
+  });
+  if (pw) base.passwordEnc = store.seal(pw);
+
+  if (type === "mssql") {
+    base.encrypt = await confirm({ message: "TLS şifreleme kullanılsın mı?", default: existing?.encrypt ?? false });
+    base.trustServerCertificate = await confirm({
+      message: "Sunucu sertifikasına güvenilsin mi (kendinden imzalı)?",
+      default: existing?.trustServerCertificate ?? true,
+    });
+  }
+  return base;
+}
+
+async function runTest(store: ConfigStore, d: DbConnectionConfig) {
+  info("Bağlanılıyor...");
+  const r = await testConnection(d, store.open(d.passwordEnc));
+  if (r.ok) ok(`Bağlantı başarılı (${r.ms} ms, ${r.tableCount} tablo).`);
+  else fail(`Bağlantı başarısız: ${r.error}`);
+}
+
+async function dbDetail(store: ConfigStore, d: DbConnectionConfig) {
+  for (;;) {
+    banner(APP_VERSION, store.data.channel);
+    console.log(color.bold(`${d.name}  ·  ${DB_TYPE_LABELS[d.type]}`));
+    console.log(color.gray(d.type === "sqlite" ? d.filePath ?? "" : `${d.host}:${d.port} / ${d.database}`));
+    console.log();
+    console.log(`  Yetkiler        ${permSummary(d)}`);
+    console.log(`  Yapı değiştirme ${color.gray("her zaman yasak (CREATE, ALTER, DROP, TRUNCATE)")}`);
+    console.log(`  İzinli tablolar ${d.allowedTables.length ? d.allowedTables.join(", ") : "tümü"}`);
+    console.log(`  Gizli kolonlar  ${d.hiddenColumns.length ? d.hiddenColumns.join(", ") : "yok"}`);
+    console.log(`  Limitler        en fazla ${d.maxRows} satır · ${d.timeoutSec} sn zaman aşımı\n`);
+
+    const choice = await select({
+      message: "İşlem:",
+      pageSize: 10,
+      choices: [
+        { name: "Bağlantıyı test et", value: "test" },
+        { name: "Yetkileri düzenle", value: "perm" },
+        { name: "İzinli tablolar", value: "tables" },
+        { name: "Gizli kolonlar", value: "hidden" },
+        { name: "Limitler", value: "limits" },
+        { name: "Bağlantı bilgilerini düzenle", value: "edit" },
+        { name: color.red("Bağlantıyı sil"), value: "delete" },
+        { name: "‹ Geri", value: "back" },
+      ],
+    });
+
+    if (choice === "back") return;
+    if (choice === "test") {
+      await runTest(store, d);
+      await pause();
+      continue;
+    }
+    if (choice === "perm") {
+      const sel = await checkbox({
+        message: "Açık olacak yetkiler (boşluk ile seç, Enter ile kaydet):",
+        choices: [
+          { name: "Okuma (SELECT)", value: "read", checked: d.permissions.read },
+          { name: "Ekleme (INSERT)", value: "insert", checked: d.permissions.insert },
+          { name: "Güncelleme (UPDATE)", value: "update", checked: d.permissions.update },
+          { name: "Silme (DELETE)", value: "delete", checked: d.permissions.delete },
+        ],
+      });
+      d.permissions = {
+        read: sel.includes("read"),
+        insert: sel.includes("insert"),
+        update: sel.includes("update"),
+        delete: sel.includes("delete"),
+      };
+      info("Yazma işlemleri (ekleme, güncelleme, silme) WhatsApp'ta \"ONAY\" yazılınca çalışır.");
+    }
+    if (choice === "tables") {
+      const v = await input({
+        message: "İzinli tablolar (virgülle ayır, boş = tümü):",
+        default: d.allowedTables.join(", "),
+      });
+      d.allowedTables = splitList(v);
+    }
+    if (choice === "hidden") {
+      info("Örnek: CARI.TCKN, users.password veya sadece iban (tüm tablolarda).");
+      const v = await input({ message: "Gizli kolonlar (virgülle ayır):", default: d.hiddenColumns.join(", ") });
+      d.hiddenColumns = splitList(v);
+    }
+    if (choice === "limits") {
+      d.maxRows = (await number({ message: "En fazla satır:", default: d.maxRows, min: 1, max: 5000 })) ?? d.maxRows;
+      d.timeoutSec =
+        (await number({ message: "Zaman aşımı (sn):", default: d.timeoutSec, min: 1, max: 300 })) ?? d.timeoutSec;
+    }
+    if (choice === "edit") {
+      const updated = await dbForm(store, d);
+      if (updated) Object.assign(d, updated);
+    }
+    if (choice === "delete") {
+      const sure = await confirm({ message: `"${d.name}" bağlantısı silinsin mi?`, default: false });
+      if (sure) {
+        store.data.databases = store.data.databases.filter((x) => x.id !== d.id);
+        store.save();
+        log.audit("Veritabanı bağlantısı silindi", { name: d.name });
+        ok("Silindi.");
+        await pause();
+        return;
+      }
+      continue;
+    }
+    store.save();
+    log.audit("Veritabanı ayarı değişti", { name: d.name, change: choice });
+    ok("Kaydedildi.");
+  }
+}
+
+function splitList(v: string) {
+  return v
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// ───────────────────────── Yetkili numaralar ─────────────────────────
+
+const ROLE_LABELS: Record<Role, string> = {
+  yonetici: "Yönetici (bağlantıda açık olan tüm yetkiler)",
+  personel: "Personel (sadece okuma)",
+};
+
+async function usersMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.data.channel);
+    console.log(color.bold("Yetkili WhatsApp numaraları\n"));
+    info("Listede olmayan numaralardan gelen mesajlara cevap verilmez.\n");
+    const users = store.data.users;
+    const choice = await select({
+      message: users.length ? "Bir numara seç:" : "Henüz yetkili numara yok.",
+      pageSize: 15,
+      choices: [
+        ...users.map((u) => ({
+          name: `+${u.phone.padEnd(14)} ${u.name.padEnd(18)} ${color.gray(u.role)}`,
+          value: u.phone,
+        })),
+        { name: color.cyan("+ Numara ekle"), value: "__add" },
+        { name: "‹ Geri", value: "__back" },
+      ],
+    });
+    if (choice === "__back") return;
+    if (choice === "__add") {
+      const phone = (
+        await input({
+          message: "Numara (ülke koduyla, örnek 905551112233):",
+          validate: (v) => {
+            const d = v.replace(/\D/g, "");
+            if (d.length < 10 || d.length > 15) return "Geçerli bir numara gir.";
+            return users.some((u) => u.phone === d) ? "Bu numara zaten ekli." : true;
+          },
+        })
+      ).replace(/\D/g, "");
+      const name = await input({ message: "İsim:" });
+      const role = (await select({
+        message: "Rol:",
+        choices: (Object.keys(ROLE_LABELS) as Role[]).map((r) => ({ name: ROLE_LABELS[r], value: r })),
+      })) as Role;
+      users.push({ phone, name, role });
+      store.save();
+      log.audit("Yetkili numara eklendi", { phone, role });
+      ok("Eklendi.");
+      continue;
+    }
+    const u = users.find((x) => x.phone === choice)!;
+    const action = await select({
+      message: `+${u.phone} (${u.name})`,
+      choices: [
+        { name: "Rolü değiştir", value: "role" },
+        { name: color.red("Sil"), value: "delete" },
+        { name: "‹ Geri", value: "back" },
+      ],
+    });
+    if (action === "role") {
+      u.role = (await select({
+        message: "Rol:",
+        default: u.role,
+        choices: (Object.keys(ROLE_LABELS) as Role[]).map((r) => ({ name: ROLE_LABELS[r], value: r })),
+      })) as Role;
+      store.save();
+      log.audit("Yetkili rolü değişti", { phone: u.phone, role: u.role });
+    }
+    if (action === "delete" && (await confirm({ message: "Silinsin mi?", default: false }))) {
+      store.data.users = users.filter((x) => x.phone !== u.phone);
+      store.save();
+      log.audit("Yetkili numara silindi", { phone: u.phone });
+    }
+  }
+}
+
+// ───────────────────────── Diğer ─────────────────────────
+
+async function licenseMenu(store: ConfigStore) {
+  const current = store.licenseKey;
+  if (current) info(`Mevcut lisans: ${current.slice(0, 8)}…${current.slice(-4)}`);
+  const v = await input({
+    message: "Lisans anahtarı (WPO-XXXX-XXXX-XXXX-XXXX, değiştirmeyeceksen boş bırak):",
+    validate: (s) => s === "" || /^WPO(-[A-Z0-9]{4}){4}$/i.test(s.trim()) || "Biçim: WPO-XXXX-XXXX-XXXX-XXXX",
+  });
+  if (v) {
+    store.licenseKey = v.trim().toUpperCase();
+    store.save();
+    log.audit("Lisans anahtarı değişti");
+    ok("Lisans anahtarı kaydedildi.");
+    await pause();
+  }
+}
+
+async function channelMenu(store: ConfigStore) {
+  store.data.channel = (await select({
+    message: "Güncelleme kanalı:",
+    default: store.data.channel,
+    choices: [
+      { name: "stable (tüm müşteriler, önerilen)", value: "stable" },
+      { name: "test (deneme sürümleri)", value: "test" },
+    ],
+  })) as "stable" | "test";
+  store.save();
+  log.audit("Güncelleme kanalı değişti", { channel: store.data.channel });
+}
+
+async function serverMenu(store: ConfigStore) {
+  const v = await input({
+    message: "Sunucu adresi:",
+    default: store.data.serverBaseUrl,
+    validate: (s) => /^https?:\/\/.+/.test(s) || "http:// veya https:// ile başlamalı.",
+  });
+  store.data.serverBaseUrl = v.replace(/\/$/, "");
+  store.save();
+  log.audit("Sunucu adresi değişti", { url: store.data.serverBaseUrl });
+}
