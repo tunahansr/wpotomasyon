@@ -151,6 +151,20 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
   private chain: Promise<unknown> = Promise.resolve();
   private readyWaiter: { resolve: (r: HelperResponse) => void } | null = null;
   private stderr = "";
+  /**
+   * Bun'ın Windows'taki boru okuyucusu, olay döngüsü boştayken gelen veriyi bir sonraki
+   * uyanışa kadar bekletebiliyor (CI'da 25 sn gecikme gözlendi). Bekleyen istek varken
+   * döngüyü kısa aralıklarla uyandırarak cevabın hemen okunmasını sağlıyoruz.
+   */
+  private wake: ReturnType<typeof setInterval> | null = null;
+
+  private updateWake() {
+    if (this.pending.length > 0 && !this.wake) this.wake = setInterval(() => {}, 10);
+    if (this.pending.length === 0 && this.wake) {
+      clearInterval(this.wake);
+      this.wake = null;
+    }
+  }
 
   constructor(private cfg: DbConnectionConfig) {}
 
@@ -215,12 +229,14 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
         }
         const idx = this.pending.findIndex((p) => p.id === msg.id);
         if (idx >= 0) this.pending.splice(idx, 1)[0]!.resolve(msg);
+        this.updateWake();
       }
     }
     // Süreç kapandı
     const err = new Error(this.stderr.trim() || "SQL yardımcı süreci kapandı.");
     this.readyWaiter?.resolve({ ready: false, error: err.message });
     for (const p of this.pending.splice(0)) p.reject(err);
+    this.updateWake();
     this.proc = null;
   }
 
@@ -240,6 +256,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
           () => {
             const i = this.pending.findIndex((p) => p.id === id);
             if (i >= 0) this.pending.splice(i, 1);
+            this.updateWake();
             reject(new Error("Sorgu zaman aşımına uğradı."));
             // Takılan süreci kapat; bir sonraki connect yeniden açar.
             this.proc?.kill();
@@ -251,6 +268,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
           resolve: (r) => (clearTimeout(timer), resolve(r)),
           reject: (e) => (clearTimeout(timer), reject(e)),
         });
+        this.updateWake();
         const line = JSON.stringify({
           id,
           sql,
