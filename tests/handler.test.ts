@@ -53,3 +53,11 @@ describe("mesaj işleyici", () => {
     expect(sent[0]!.text).toContain("Merhaba Ahmet");
   });
 });
+
+describe("telefon sahibi", () => {
+  test("kendine mesaj sohbeti listede olmasa da yönetici sayılır", async () => {
+    const { c, sent } = ctx();
+    await handleMessage(c, { ...msg("905000000000", "/durum"), isOwner: true });
+    expect(sent[0]!.text).toContain("muhasebe");
+  });
+});

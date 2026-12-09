@@ -2,6 +2,7 @@ import makeWASocket, {
   Browsers,
   DisconnectReason,
   isJidGroup,
+  isLidUser,
   isPnUser,
   jidDecode,
   useMultiFileAuthState,
@@ -141,6 +142,22 @@ export class BaileysProvider implements WhatsAppProvider {
   private stopped = false;
   private retry = 0;
   private onMessage: MessageHandler | null = null;
+  /** Botun kendi gönderdiği mesajların kimlikleri (kendine mesaj sohbetinde döngüyü önlemek için). */
+  private sentIds = new Set<string>();
+
+  private async resolvePhone(sock: WASocket, jid: string | null | undefined, alt: string | null | undefined) {
+    const direct = phoneOf(jid) ?? phoneOf(alt);
+    if (direct) return direct;
+    if (jid && isLidUser(jid)) {
+      try {
+        const pn = await sock.signalRepository.lidMapping.getPNForLID(jid);
+        return phoneOf(pn);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
 
   status() {
     return this.state;
@@ -192,20 +209,30 @@ export class BaileysProvider implements WhatsAppProvider {
       for (const m of messages) {
         try {
           const key = m.key;
-          if (!key.remoteJid || key.fromMe) continue;
+          if (!key.remoteJid) continue;
           if (isJidGroup(key.remoteJid) || key.remoteJid === "status@broadcast") continue;
+          if (key.id && this.sentIds.has(key.id)) continue; // botun kendi cevabı
           const text = textOf(m);
           if (!text) continue;
-          // Yeni WhatsApp adreslemesinde (LID) numara "Alt" alanında gelir.
-          const phone = phoneOf(key.remoteJid) ?? phoneOf(key.remoteJidAlt);
+
+          const myPhone = jidDecode(sock.user?.id)?.user ?? null;
+          const myLid = sock.user?.lid ? jidDecode(sock.user.lid)?.user : null;
+          const chatUser = jidDecode(key.remoteJid)?.user;
+          // "Kendine mesaj" sohbeti: telefonun sahibi bota buradan yazabilir.
+          const selfChat = !!chatUser && (chatUser === myPhone || chatUser === myLid);
+          if (key.fromMe && !selfChat) continue;
+
+          const phone = selfChat ? myPhone : await this.resolvePhone(sock, key.remoteJid, key.remoteJidAlt);
+          log.info(`WhatsApp mesajı alındı: ${selfChat ? "kendine mesaj" : phone ? "+" + phone : key.remoteJid}`);
           const msg: IncomingMessage = {
             chatId: key.remoteJid,
             phone,
             name: m.pushName ?? undefined,
             text,
             id: key.id ?? "",
+            isOwner: selfChat,
           };
-          await sock.readMessages([key]).catch(() => {});
+          if (!selfChat) await sock.readMessages([key]).catch(() => {});
           await this.onMessage?.(msg);
         } catch (e) {
           log.error("Mesaj işlenemedi", { error: (e as Error).message });
@@ -216,7 +243,11 @@ export class BaileysProvider implements WhatsAppProvider {
 
   async sendText(chatId: string, text: string) {
     if (!this.sock) throw new Error("WhatsApp bağlı değil.");
-    await this.sock.sendMessage(chatId, { text });
+    const sent = await this.sock.sendMessage(chatId, { text });
+    if (sent?.key.id) {
+      this.sentIds.add(sent.key.id);
+      if (this.sentIds.size > 500) this.sentIds.delete(this.sentIds.values().next().value!);
+    }
   }
 
   async typing(chatId: string) {

@@ -43,13 +43,18 @@ export async function reply(ctx: BotContext, chatId: string, text: string) {
 
 /** Gelen her WhatsApp mesajı buradan geçer. */
 export async function handleMessage(ctx: BotContext, msg: IncomingMessage) {
-  if (!msg.phone) {
-    log.warn("Numarası çözülemeyen bir kişiden mesaj geldi, yok sayıldı.", { chatId: msg.chatId });
+  if (!msg.phone && !msg.isOwner) {
+    log.warn(`Numarası çözülemeyen bir kişiden mesaj geldi, yok sayıldı (${msg.chatId}).`);
     return;
   }
-  const user = ctx.store.data.users.find((u) => u.phone === msg.phone);
+  const user =
+    ctx.store.data.users.find((u) => u.phone === msg.phone) ??
+    (msg.isOwner ? { phone: msg.phone ?? "", name: "Telefon sahibi", role: "yonetici" as const } : undefined);
   if (!user) {
-    log.audit("Yetkisiz numaradan mesaj yok sayıldı", { phone: msg.phone, name: msg.name });
+    log.warn(
+      `Yetkili olmayan numaradan mesaj geldi: +${msg.phone}${msg.name ? ` (${msg.name})` : ""}. ` +
+        "Cevap vermesi için ayar menüsü → Yetkili WhatsApp numaraları bölümüne ekle.",
+    );
     return;
   }
   log.info(`Mesaj: +${msg.phone} (${user.name}, ${user.role})`, { length: msg.text.length });

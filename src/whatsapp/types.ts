@@ -6,6 +6,8 @@ export interface IncomingMessage {
   name?: string;
   text: string;
   id: string;
+  /** Telefonun sahibi "kendine mesaj" sohbetinden yazdı (yönetici sayılır). */
+  isOwner?: boolean;
 }
 
 export type MessageHandler = (msg: IncomingMessage) => Promise<void>;
