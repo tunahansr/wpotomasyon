@@ -30,6 +30,10 @@ import {
   stopBackground,
 } from "../service/control";
 import { paths } from "../util/paths";
+import { APP_CHANNEL } from "../version";
+import { clearSession, pairDevice, sessionInfo } from "../whatsapp/baileys";
+import { ApiClient } from "../api/client";
+import QRCode from "qrcode";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { log } from "../util/logger";
@@ -57,7 +61,7 @@ async function onExit(store: ConfigStore, changed: boolean) {
     if (await confirm({ message: "Ayarlar değişti. Bot yeniden başlatılsın mı?", default: true })) {
       await restartBot();
     }
-  } else if (!pid && store.licenseKey) {
+  } else if (!pid && (store.licenseKey || APP_CHANNEL === "test")) {
     if (await confirm({ message: "Bot şu an çalışmıyor. Arka planda başlatılsın mı?", default: true })) {
       await startBot();
     }
@@ -224,8 +228,7 @@ async function mainMenu(store: ConfigStore) {
         await usersMenu(store);
         break;
       case "wa":
-        info("WhatsApp bağlantısı bir sonraki sürümde bu menüye eklenecek (QR kod burada görünecek).");
-        await pause();
+        await whatsappMenu(store);
         break;
       case "license":
         await licenseMenu(store);
@@ -260,6 +263,134 @@ function printStatus(cfg: AppConfig, store: ConfigStore) {
   console.log(`  Lisans         ${lic}`);
   console.log(`  Veritabanları  ${cfg.databases.length} bağlantı`);
   console.log(`  Yetkililer     ${cfg.users.length} numara\n`);
+}
+
+// ───────────────────────── WhatsApp ─────────────────────────
+
+async function whatsappMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.data.channel);
+    console.log(color.bold("WhatsApp bağlantısı\n"));
+    const provider = store.data.whatsapp.provider;
+    if (provider === "baileys") {
+      const s = sessionInfo();
+      console.log(`  Tip      QR ile bağlı cihaz (telefondaki WhatsApp / WhatsApp Business uygulaması)`);
+      console.log(`  Durum    ${s.paired ? color.green(`eşleşmiş (+${s.me ?? "?"})`) : color.yellow("eşleşmemiş")}\n`);
+      info("Numara bir telefonda açık olmalı. Telefon: WhatsApp → Bağlı cihazlar → Cihaz bağla.\n");
+    } else {
+      console.log(`  Tip      Resmi WhatsApp Business Cloud API (Meta)`);
+      info("\n  Numara telefonda açık olmak zorunda değil. Mesajlar Meta'dan sunucumuza gelir,");
+      info("  exe onları sunucudan alır. Numara bilgileri (Phone Number ID, erişim anahtarı)");
+      info("  lisansa yönetim panelinden tanımlanır; burada girilmez.\n");
+    }
+
+    const choices =
+      provider === "baileys"
+        ? [
+            { name: "QR kod ile bağla", value: "qr" },
+            { name: "Eşleştirme kodu ile bağla (QR okutamıyorsan)", value: "code" },
+            ...(sessionInfo().paired ? [{ name: color.red("Oturumu sıfırla (bağlantıyı kaldır)"), value: "reset" }] : []),
+            { name: "Bağlantı tipini değiştir → Business Cloud API", value: "switch" },
+            { name: "‹ Geri", value: "back" },
+          ]
+        : [
+            { name: "Sunucudan Business API durumunu kontrol et", value: "check" },
+            { name: "Bağlantı tipini değiştir → QR ile bağlı cihaz", value: "switch" },
+            { name: "‹ Geri", value: "back" },
+          ];
+    const choice = await select({ message: "İşlem:", choices });
+    if (choice === "back") return;
+
+    if (choice === "switch") {
+      store.data.whatsapp.provider = provider === "baileys" ? "cloud" : "baileys";
+      store.save();
+      log.audit("WhatsApp bağlantı tipi değişti", { provider: store.data.whatsapp.provider });
+      continue;
+    }
+    if (choice === "check") {
+      await checkCloud(store);
+      await pause();
+      continue;
+    }
+    if (choice === "reset") {
+      if (await confirm({ message: "WhatsApp oturumu silinsin mi? Yeniden QR okutman gerekir.", default: false })) {
+        const wasRunning = !!runningPid();
+        if (wasRunning) await stopBackground();
+        clearSession();
+        log.audit("WhatsApp oturumu sıfırlandı");
+        ok("Oturum silindi. Telefondaki Bağlı cihazlar listesinden de kaldırabilirsin.");
+        await pause();
+      }
+      continue;
+    }
+    await pair(choice as "qr" | "code");
+    await pause();
+  }
+}
+
+async function pair(method: "qr" | "code") {
+  let phone: string | undefined;
+  if (method === "code") {
+    phone = (
+      await input({
+        message: "Bağlanacak WhatsApp numarası (ülke koduyla, örnek 905551112233):",
+        validate: (v) => (v.replace(/\D/g, "").length >= 10 ? true : "Geçerli bir numara gir."),
+      })
+    ).replace(/\D/g, "");
+  }
+
+  const wasRunning = !!runningPid();
+  if (wasRunning) {
+    info("Eşleştirme için bot geçici olarak durduruluyor...");
+    await stopBackground();
+  }
+  if (sessionInfo().paired) clearSession();
+
+  info("WhatsApp'a bağlanılıyor...");
+  const r = await pairDevice({
+    method,
+    phone,
+    onQr: async (qr) => {
+      const art = await QRCode.toString(qr, { type: "terminal", small: true });
+      console.clear();
+      console.log(color.bold("Telefonda: WhatsApp → Ayarlar → Bağlı cihazlar → Cihaz bağla\n"));
+      console.log(art);
+      info("QR kod yaklaşık 20 saniyede bir yenilenir. İptal için Ctrl+C.");
+    },
+    onCode: (code) => {
+      console.log();
+      console.log(color.bold("Telefonda: WhatsApp → Bağlı cihazlar → Cihaz bağla → Bunun yerine telefon numarasıyla bağlan"));
+      console.log(`\n  Eşleştirme kodu:  ${color.cyan(color.bold(code.match(/.{1,4}/g)?.join("-") ?? code))}\n`);
+    },
+    onStatus: (m) => info(m),
+  });
+
+  if (r.ok) {
+    ok(`WhatsApp bağlandı${r.me ? ` (+${r.me})` : ""}.`);
+    log.audit("WhatsApp eşleştirildi", { me: r.me });
+    await startBot();
+  } else {
+    fail(r.error);
+    log.warn(`WhatsApp eşleştirme başarısız: ${r.error}`);
+    if (wasRunning) await startBot();
+  }
+}
+
+async function checkCloud(store: ConfigStore) {
+  const key = store.licenseKey;
+  if (!key) {
+    fail("Önce lisans anahtarını gir.");
+    return;
+  }
+  try {
+    const api = new ApiClient(store.data.serverBaseUrl, key, store.data.channel);
+    await api.activate();
+    const i = await api.whatsappInfo();
+    if (i.configured) ok(`Business API tanımlı: ${i.displayPhoneNumber ?? "?"} ${i.verifiedName ?? ""} (kalite: ${i.qualityRating ?? "?"})`);
+    else fail("Bu lisans için Business API henüz panelden tanımlanmamış.");
+  } catch (e) {
+    fail(`Sunucuya ulaşılamadı: ${(e as Error).message}`);
+  }
 }
 
 // ───────────────────────── Bot ─────────────────────────

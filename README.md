@@ -27,6 +27,19 @@ Exe'nin yanında oluşan dosyalar:
 | `oturum/` | WhatsApp oturumu (sonraki aşama). |
 | `bot.pid`, `bot.status.json` | Çalışan botun süreç numarası ve durumu. |
 
+## WhatsApp
+
+İki bağlantı tipi var, ayar menüsü → WhatsApp bağlantısı:
+
+- **QR ile bağlı cihaz (Baileys):** Numara bir telefonda (WhatsApp veya WhatsApp Business uygulaması) açık olmalı.
+  Menüden QR okutulur veya eşleştirme kodu girilir. Oturum `oturum/` klasöründe saklanır. Resmi olmayan yöntemdir; numara kısıtlanabilir.
+- **Resmi Business Cloud API:** Numara telefonda açık olmak zorunda değil. Meta webhook'u sunucuya gelir,
+  exe mesajları sunucudan çeker. Numara bilgileri ve Meta anahtarı yönetim panelinden lisansa tanımlanır.
+
+Sadece "Yetkili WhatsApp numaraları" listesindeki numaralara cevap verilir. Komutlar: `/durum`, `/yardim`.
+
+Test kanalı sürümleri (`-beta`), sunucu hazır olana kadar lisanssız çalışabilir (Claude ve Business API kapalı).
+
 ## Veritabanları ve yetkiler
 
 - MSSQL, MySQL/MariaDB, PostgreSQL, SQLite. Aynı anda birden fazla bağlantı, farklı tiplerde.

@@ -3,7 +3,11 @@ import { ConfigStore } from "./config/store";
 import { DbManager } from "./db/manager";
 import { acquireLock, detachConsole, releaseLock, runningPid, writeStatus } from "./service/control";
 import { log, pruneOldLogs, setConsoleLogging } from "./util/logger";
-import { APP_VERSION } from "./version";
+import { handleMessage, type BotContext } from "./bot/handler";
+import { APP_CHANNEL, APP_VERSION } from "./version";
+import { BaileysProvider } from "./whatsapp/baileys";
+import { CloudProvider } from "./whatsapp/cloud";
+import type { WhatsAppProvider } from "./whatsapp/types";
 
 const HEARTBEAT_MS = 5 * 60_000;
 const STATUS_MS = 30_000;
@@ -46,14 +50,18 @@ export async function runBot(opts: { background?: boolean } = {}) {
   }
   const store = ConfigStore.load();
   const licenseKey = store.licenseKey;
-  if (!licenseKey) {
+  // Test kanalında, sunucu hazır olana kadar lisanssız çalışmaya izin verilir (Claude ve Business API kapalı).
+  const allowUnlicensed = APP_CHANNEL === "test";
+  if (!licenseKey && !allowUnlicensed) {
     log.error('Lisans anahtarı girilmemiş. "wpotomasyon.exe ayar" → Lisans anahtarı.');
     return exitWithError(2);
   }
 
   const startedAt = new Date().toISOString();
   let licenseState = "doğrulanıyor";
+  let licensed = false;
   const dbs = new DbManager(store);
+  let wa: WhatsAppProvider | null = null;
 
   const status = () =>
     writeStatus({
@@ -62,34 +70,63 @@ export async function runBot(opts: { background?: boolean } = {}) {
       startedAt,
       updatedAt: new Date().toISOString(),
       license: licenseState,
-      whatsapp: "henüz yok",
+      whatsapp: wa ? wa.status() : "başlatılmadı",
       databases: dbs.status(),
     });
   status();
 
-  const api = new ApiClient(store.data.serverBaseUrl, licenseKey, store.data.channel);
-  try {
-    const lic = await api.activate();
-    licenseState = `geçerli (${lic.customerName}, bitiş ${lic.expiresAt.slice(0, 10)})`;
-    log.info(`Lisans geçerli: ${lic.customerName} (${lic.plan}), bitiş ${lic.expiresAt}`);
-  } catch (e) {
-    const msg = e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message;
-    log.error(`Lisans doğrulanamadı: ${msg}`);
-    return exitWithError(3);
+  const api = licenseKey ? new ApiClient(store.data.serverBaseUrl, licenseKey, store.data.channel) : null;
+  if (api) {
+    try {
+      const lic = await api.activate();
+      licensed = true;
+      licenseState = `geçerli (${lic.customerName}, bitiş ${lic.expiresAt.slice(0, 10)})`;
+      log.info(`Lisans geçerli: ${lic.customerName} (${lic.plan}), bitiş ${lic.expiresAt}`);
+    } catch (e) {
+      const msg = e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message;
+      if (!allowUnlicensed) {
+        log.error(`Lisans doğrulanamadı: ${msg}`);
+        return exitWithError(3);
+      }
+      licenseState = `doğrulanamadı (${msg}), test modunda devam`;
+      log.warn(`Lisans doğrulanamadı: ${msg}. Test sürümü olduğu için lisanssız devam ediliyor.`);
+    }
+  } else {
+    licenseState = "girilmedi (test modu)";
+    log.warn("Lisans anahtarı yok. Test sürümü olduğu için lisanssız devam ediliyor.");
   }
 
   await dbs.connectAll();
   status();
 
+  // WhatsApp
+  if (store.data.whatsapp.provider === "cloud") {
+    if (api && licensed) wa = new CloudProvider(api);
+    else log.error("Business API için geçerli lisans ve sunucu bağlantısı gerekiyor.");
+  } else {
+    wa = new BaileysProvider();
+  }
+  if (wa) {
+    const ctx: BotContext = { store, dbs, wa, claudeAvailable: () => licensed };
+    try {
+      await wa.start((m) => handleMessage(ctx, m));
+    } catch (e) {
+      log.error(`WhatsApp başlatılamadı: ${(e as Error).message}`);
+    }
+  }
+  status();
+
   const beat = async () => {
+    if (!api || !licensed) return;
     try {
       const r = await api.heartbeat({
-        whatsapp: "not_configured",
+        whatsapp: wa?.status() ?? "yok",
         databases: dbs.status(),
         uptimeSec: Math.round((Date.now() - Date.parse(startedAt)) / 1000),
       });
       if (!r.active) {
         log.error(`Sunucu botu durdurdu: ${r.message ?? "lisans aktif değil"}`);
+        await wa?.stop();
         await dbs.closeAll();
         releaseLock();
         process.exit(4);
@@ -102,10 +139,11 @@ export async function runBot(opts: { background?: boolean } = {}) {
   setInterval(beat, HEARTBEAT_MS);
   setInterval(status, STATUS_MS);
 
-  log.info("Hazır. WhatsApp bağlantısı bir sonraki aşamada eklenecek.");
+  log.info("Hazır.");
 
   const shutdown = async () => {
     log.info("Kapanıyor...");
+    await wa?.stop();
     await dbs.closeAll();
     releaseLock();
     process.exit(0);

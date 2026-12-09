@@ -68,6 +68,28 @@ async function main() {
       if (s) console.log(JSON.stringify(s, null, 2));
       return;
     }
+    case "wa-qr-test": {
+      // CI için gizli komut: WhatsApp sunucusuna bağlanıp QR üretilebildiğini doğrular.
+      const { mkdtempSync } = await import("node:fs");
+      const { tmpdir } = await import("node:os");
+      const { join } = await import("node:path");
+      process.env.WPO_HOME = mkdtempSync(join(tmpdir(), "wpo-qr-"));
+      const { pairDevice } = await import("./whatsapp/baileys");
+      const r = await Promise.race([
+        new Promise<string>((resolve) =>
+          void pairDevice({
+            method: "qr",
+            onQr: () => resolve("QR_OK"),
+            onCode: () => {},
+            onStatus: () => {},
+            timeoutMs: 60_000,
+          }).then((x) => resolve(x.ok ? "OPEN" : `FAIL ${x.error}`)),
+        ),
+        Bun.sleep(60_000).then(() => "TIMEOUT"),
+      ]);
+      console.log(r);
+      process.exit(r === "QR_OK" ? 0 : 1);
+    }
     default:
       console.log(HELP);
       process.exitCode = 1;

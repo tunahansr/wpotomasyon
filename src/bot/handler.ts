@@ -1,0 +1,83 @@
+import type { ConfigStore } from "../config/store";
+import type { DbManager } from "../db/manager";
+import { log } from "../util/logger";
+import { APP_VERSION } from "../version";
+import type { IncomingMessage, WhatsAppProvider } from "../whatsapp/types";
+
+const MAX_LEN = 3500;
+
+const HELP = [
+  "*WP Otomasyon*",
+  "",
+  "Sorunu normal cümleyle yazabilirsin.",
+  "",
+  "Komutlar:",
+  "/durum  Bot ve veritabanı durumu",
+  "/yardim Bu mesaj",
+].join("\n");
+
+export interface BotContext {
+  store: ConfigStore;
+  dbs: DbManager;
+  wa: WhatsAppProvider;
+  /** Claude kullanılabilir mi (lisans/sunucu). */
+  claudeAvailable: () => boolean;
+}
+
+function split(text: string): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > MAX_LEN) {
+    let cut = rest.lastIndexOf("\n", MAX_LEN);
+    if (cut < MAX_LEN / 2) cut = MAX_LEN;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut).trimStart();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+export async function reply(ctx: BotContext, chatId: string, text: string) {
+  for (const part of split(text)) await ctx.wa.sendText(chatId, part);
+}
+
+/** Gelen her WhatsApp mesajı buradan geçer. */
+export async function handleMessage(ctx: BotContext, msg: IncomingMessage) {
+  if (!msg.phone) {
+    log.warn("Numarası çözülemeyen bir kişiden mesaj geldi, yok sayıldı.", { chatId: msg.chatId });
+    return;
+  }
+  const user = ctx.store.data.users.find((u) => u.phone === msg.phone);
+  if (!user) {
+    log.audit("Yetkisiz numaradan mesaj yok sayıldı", { phone: msg.phone, name: msg.name });
+    return;
+  }
+  log.info(`Mesaj: +${msg.phone} (${user.name}, ${user.role})`, { length: msg.text.length });
+
+  const cmd = msg.text.trim().toLowerCase();
+  if (cmd === "/yardim" || cmd === "/yardım" || cmd === "/help") {
+    await reply(ctx, msg.chatId, HELP);
+    return;
+  }
+  if (cmd === "/durum") {
+    const lines = [`*WP Otomasyon ${APP_VERSION}*`, `WhatsApp: ${ctx.wa.status()}`];
+    if (user.role === "yonetici") {
+      for (const d of ctx.dbs.status()) lines.push(`${d.connected ? "✅" : "❌"} ${d.name} (${d.type})`);
+    }
+    lines.push(`Claude: ${ctx.claudeAvailable() ? "hazır" : "kapalı (sunucu/lisans yok)"}`);
+    await reply(ctx, msg.chatId, lines.join("\n"));
+    return;
+  }
+
+  await ctx.wa.typing(msg.chatId);
+  if (!ctx.claudeAvailable()) {
+    await reply(
+      ctx,
+      msg.chatId,
+      `Merhaba ${user.name}, mesajını aldım ✅\nClaude bağlantısı henüz açık değil (sunucu hazır olunca çalışacak). Şimdilik /durum ve /yardim komutlarını kullanabilirsin.`,
+    );
+    return;
+  }
+  // Claude ile işlem bir sonraki aşamada eklenecek.
+  await reply(ctx, msg.chatId, "Mesajını aldım. Claude ile işlem yakında bu sürüme eklenecek.");
+}

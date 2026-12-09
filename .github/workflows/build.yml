@@ -45,6 +45,19 @@ jobs:
           WPO_DEBUG: "1"
         run: bun test tests/mssqlIntegrated.test.ts
 
+  # Derlenmiş exe WhatsApp sunucusuna bağlanıp QR üretebiliyor mu?
+  whatsapp-qr:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/build.ts --target bun-windows-x64 --outfile dist/wpotomasyon.exe
+      - name: QR testi
+        run: ./dist/wpotomasyon.exe wa-qr-test
+
   build:
     runs-on: windows-latest
     steps:

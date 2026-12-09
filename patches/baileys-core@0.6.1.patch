@@ -1,0 +1,24 @@
+diff --git a/dist/index.js b/dist/index.js
+index 1361b1a6ff16f908140812b53179e61d92815db5..90c95a022dc9171cd4f9f5d95f1bbf91292c8c0b 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -1,5 +1,8 @@
+ // ts/wasm-runtime.ts
+ import { readFileSync } from "node:fs";
++// wpotomasyon yaması: WASM dosyalarını tek dosya exe'ye gömmek için (bun --compile)
++import __wpoSimdWasm from "./wasm/simd.wasm" with { type: "file" };
++import __wpoNoSimdWasm from "./wasm/nosimd.wasm" with { type: "file" };
+ 
+ // pkg/baileys_core.js
+ import { createCipheriv, createDecipheriv, createHmac } from "node:crypto";
+@@ -2647,8 +2650,8 @@ function initializeWasm(resolveWasm2) {
+ 
+ // ts/index.ts
+ var wasmLocations = {
+-  simd: new URL("./wasm/simd.wasm", import.meta.url),
+-  nosimd: new URL("./wasm/nosimd.wasm", import.meta.url)
++  simd: __wpoSimdWasm,
++  nosimd: __wpoNoSimdWasm
+ };
+ function resolveWasm(variant) {
+   return wasmLocations[variant];
