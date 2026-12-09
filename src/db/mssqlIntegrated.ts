@@ -85,6 +85,7 @@ public static class WpoSqlHelper {
         res["error"] = e.Message;
       }
       res["id"] = id;
+      res["t"] = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds;
       output.WriteLine(json.Serialize(res));
     }
     conn.Close();
@@ -199,7 +200,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
-        if (process.env.WPO_DEBUG) console.error("[mssql-integrated]", line.slice(0, 300));
+        if (process.env.WPO_DEBUG) console.error("[mssql-integrated] recv", Date.now(), line.slice(0, 300));
         if (!line.startsWith("{")) continue;
         let msg: HelperResponse;
         try {
@@ -256,6 +257,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
           maxRows: opts.maxRows,
           timeoutSec: Math.max(1, Math.ceil(opts.timeoutMs / 1000)),
         });
+        if (process.env.WPO_DEBUG) console.error("[mssql-integrated] send", Date.now(), line.slice(0, 200));
         this.proc.stdin.write(line + "\n");
         this.proc.stdin.flush();
       });
