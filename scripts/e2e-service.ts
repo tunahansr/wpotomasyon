@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 
 const exeSrc = resolve(process.argv[2] ?? "dist/wpotomasyon.exe");
-const dir = mkdtempSync(join(tmpdir(), "wpo-e2e-"));
+const dir = mkdtempSync(join(tmpdir(), "wpo-e2e-ŞĞÜ İçö "));
 const exe = join(dir, basename(exeSrc));
 copyFileSync(exeSrc, exe);
 

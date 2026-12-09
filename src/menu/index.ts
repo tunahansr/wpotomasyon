@@ -60,6 +60,7 @@ export async function runSettings() {
       .then((u) => (availableUpdate = u?.version ?? null))
       .catch(() => {});
   }
+  await ensureBotVersion();
   const savesBefore = store.saveCount;
   await mainMenu(store);
   await onExit(store, store.saveCount !== savesBefore);
@@ -79,11 +80,27 @@ async function onExit(store: ConfigStore, changed: boolean) {
   console.log(color.gray("Çıkıldı. Bot arka planda çalışmaya devam eder; bu pencereyi kapatabilirsin."));
 }
 
+/** Arka plandaki bot bu exe'den farklı bir sürümse durdurup bu sürümle yeniden başlatır. */
+async function ensureBotVersion() {
+  const pid = runningPid();
+  if (!pid) return;
+  const st = readStatus();
+  if (st && st.version !== APP_VERSION) {
+    info(`Arka planda eski sürüm (${st.version}) çalışıyor. Bot ${APP_VERSION} ile yeniden başlatılıyor...`);
+    log.info(`Menü, botu ${st.version} → ${APP_VERSION} sürümüne geçirmek için yeniden başlatıyor.`);
+    await restartBot();
+    await pause();
+  }
+}
+
 async function startBot() {
   info("Bot başlatılıyor...");
   const r = await startBackground();
   if (r.ok) ok(`Bot arka planda çalışıyor (PID ${r.pid}).`);
-  else fail(`Bot başlatılamadı: ${r.error}`);
+  else {
+    fail(`Bot başlatılamadı: ${r.error}`);
+    log.error(`Bot menüden başlatılamadı: ${r.error}`);
+  }
 }
 
 async function restartBot() {
@@ -379,7 +396,9 @@ async function pair(method: "qr" | "code") {
   if (r.ok) {
     ok(`WhatsApp bağlandı${r.me ? ` (+${r.me})` : ""}.`);
     log.audit("WhatsApp eşleştirildi", { me: r.me });
+    if (runningPid()) await stopBackground();
     await startBot();
+    info("Test için: yetkili bir numaradan veya telefondaki \"kendine mesaj\" sohbetinden /durum yaz.");
   } else {
     fail(r.error);
     log.warn(`WhatsApp eşleştirme başarısız: ${r.error}`);

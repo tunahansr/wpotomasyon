@@ -103,7 +103,9 @@ export async function startBackground(): Promise<{ ok: boolean; pid?: number; er
   if (process.platform === "win32") {
     const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
     const ps = `Start-Process -FilePath ${quote(exe)} -ArgumentList ${allArgs.map(quote).join(",")} -WorkingDirectory ${quote(appDir())} -WindowStyle Hidden`;
-    const r = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps]);
+    // -EncodedCommand (UTF-16) Türkçe karakterli klasör yollarının bozulmasını önler.
+    const encoded = Buffer.from(ps, "utf16le").toString("base64");
+    const r = Bun.spawnSync(["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]);
     if (r.exitCode !== 0) return { ok: false, error: r.stderr.toString().trim() };
   } else {
     const p = Bun.spawn([exe, ...allArgs], { cwd: appDir(), stdio: ["ignore", "ignore", "ignore"] });

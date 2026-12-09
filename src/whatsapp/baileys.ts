@@ -205,6 +205,12 @@ export class BaileysProvider implements WhatsAppProvider {
     });
 
     sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      for (const m of messages) {
+        const k = m.key;
+        log.info(
+          `WhatsApp olayı: tür=${type} sohbet=${k.remoteJid ?? "?"}${k.remoteJidAlt ? " alt=" + k.remoteJidAlt : ""} benden=${!!k.fromMe} metin=${!!textOf(m)}${m.messageStubType ? " stub=" + m.messageStubType : ""}`,
+        );
+      }
       if (type !== "notify") return;
       for (const m of messages) {
         try {

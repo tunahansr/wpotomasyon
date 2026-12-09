@@ -44,7 +44,7 @@ const env = {
 };
 
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), "wpo-up-"));
+  const dir = mkdtempSync(join(tmpdir(), "wpo-up-ŞĞÜ İçö "));
   const exe = join(dir, name);
   copyFileSync(oldExe, exe);
   return { dir, exe };
