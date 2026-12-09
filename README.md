@@ -58,6 +58,9 @@ GitHub Actions (`.github/workflows/build.yml`):
 
 Etiket atmak: `git tag v0.1.0 && git push origin v0.1.0`
 
+Etiket atmadan yayınlamak: GitHub → Actions → Build → **Run workflow** → `release_version` alanına
+`0.1.0-beta.2` (test kanalı) veya `0.1.0` (stable) yaz.
+
 ## Sunucu
 
 Claude çağrıları ve lisans kontrolü `https://wpotomasyon.tunahansirin.com/api/v1` üzerinden yapılır.
