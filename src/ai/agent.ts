@@ -2,6 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { AuthorizedUser, DbType } from "../config/schema";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
+import { prepareImage } from "./image";
 import { llmErrorText, type LlmClient } from "./llm";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
@@ -164,10 +165,11 @@ export class Agent {
     return [
       "Sen bir işletmenin WhatsApp asistanısın. Kullanıcılar şirket veritabanları hakkında soru sorar veya işlem ister.",
       "Cevapların KISA olsun: genelde 1-3 cümle, liste gerekirse en fazla 10 madde. Selamlama, tekrar, açıklama ve öneri ekleme; sadece sorulanı cevapla.",
-      "Türkçe yaz. WhatsApp biçimi kullan: *kalın*, madde için '- '. Markdown tablo, başlık (#) ve kod bloğu kullanma.",
+      "Türkçe yaz. Sadece WhatsApp biçimini kullan: *kalın* (tek yıldız), _italik_, ~üstü çizili~, `kod`, madde için '- ', numaralı liste için '1. ', alıntı için '> '. Standart Markdown kullanma: ** çift yıldız, # başlık, tablo ve [link](url) WhatsApp'ta bozuk görünür.",
       "Az araç çağrısı yap: gereken tabloları tek get_schema çağrısında iste, sorguyu tek seferde doğru yaz. SELECT'lerde her zaman satır sınırı koy (en fazla 20).",
       "Veriyi her zaman araçlarla veritabanından al; asla tahmin etme veya uydurma. Kolon adlarını önce get_schema ile öğren.",
       "Sayıları binlik ayırıcıyla yaz. Uzun listelerde ilk 10 kaydı göster ve toplamı söyle.",
+      "Görsel gelirse (irsaliye, fatura, fiş vb.) önemli alanları çıkar: belge no, tarih, firma, kalemler (ürün, miktar, birim, fiyat), toplam. Okunamayan yeri uydurma, '?' yaz. Kullanıcı kaydetmek isterse önce ilgili tabloların şemasına bak, sonra run_sql ile INSERT öner.",
       "Bir sorgu hata verirse hatayı oku, düzeltip tekrar dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
       canWrite
         ? "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat."
@@ -249,16 +251,34 @@ export class Agent {
   }
 
   /** Bir kullanıcı mesajını Claude ile işler ve WhatsApp'a gidecek cevabı döner. */
-  async ask(chatId: string, user: AuthorizedUser, text: string): Promise<string> {
+  async ask(chatId: string, user: AuthorizedUser, text: string, image?: Buffer): Promise<string> {
     let c = this.convs.get(chatId);
-    if (!c || Date.now() - c.lastAt > IDLE_RESET_MS || c.messages.length > MAX_HISTORY) {
+    // Görsel gelince yeni konuşma başlar: istekte tek görsel olur, maliyet ve boyut düşük kalır.
+    if (!c || image || Date.now() - c.lastAt > IDLE_RESET_MS || c.messages.length > MAX_HISTORY) {
       c = { messages: [], lastAt: Date.now() };
       this.convs.set(chatId, c);
     }
     // Yeni mesaj gelince eski onay bekleyen işlem düşer.
     const dropped = this.pending.delete(chatId);
     const now = new Date().toLocaleString("tr-TR");
-    c.messages.push({ role: "user", content: `[${now}] ${text}` });
+    if (image) {
+      let img;
+      try {
+        img = await prepareImage(image);
+      } catch (e) {
+        return `Görsel okunamadı: ${(e as Error).message}`;
+      }
+      log.info("Görsel hazırlandı", { bytes: img.bytes });
+      c.messages.push({
+        role: "user",
+        content: [
+          { type: "image", source: { type: "base64", media_type: img.mediaType, data: img.base64 } },
+          { type: "text", text: `[${now}] ${text || "Bu görseli incele."}` },
+        ],
+      });
+    } else {
+      c.messages.push({ role: "user", content: `[${now}] ${text}` });
+    }
     c.lastAt = Date.now();
 
     const system = this.systemPrompt(user);
@@ -302,7 +322,7 @@ export class Agent {
         if (p) {
           out +=
             `\n\n*Onay bekleyen işlem* (${p.database})${p.summary ? `: ${p.summary}` : ""}\n` +
-            `${p.sql}\n\nOnaylamak için *ONAY*, vazgeçmek için *İPTAL* yaz. (10 dk geçerli)`;
+            "```\n" + p.sql + "\n```" + `\n\nOnaylamak için *ONAY*, vazgeçmek için *İPTAL* yaz. (10 dk geçerli)`;
         } else if (dropped) {
           out += "\n\n_(Önceki onay bekleyen işlem iptal edildi.)_";
         }

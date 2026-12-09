@@ -5,6 +5,8 @@ export interface IncomingMessage {
   phone: string | null;
   name?: string;
   text: string;
+  /** Gönderilen görsel (varsa). Ham bayt. */
+  image?: Buffer;
   id: string;
   /** Telefonun sahibi "kendine mesaj" sohbetinden yazdı (yönetici sayılır). */
   isOwner?: boolean;

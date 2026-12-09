@@ -1,6 +1,7 @@
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   isJidGroup,
   isLidUser,
   isPnUser,
@@ -219,7 +220,9 @@ export class BaileysProvider implements WhatsAppProvider {
           if (isJidGroup(key.remoteJid) || key.remoteJid === "status@broadcast") continue;
           if (key.id && this.sentIds.has(key.id)) continue; // botun kendi cevabı
           const text = textOf(m);
-          if (!text) continue;
+          const doc = m.message?.documentMessage;
+          const hasImage = !!m.message?.imageMessage || !!doc?.mimetype?.startsWith("image/");
+          if (!text && !hasImage) continue;
 
           const myPhone = jidDecode(sock.user?.id)?.user ?? null;
           const myLid = sock.user?.lid ? jidDecode(sock.user.lid)?.user : null;
@@ -229,12 +232,23 @@ export class BaileysProvider implements WhatsAppProvider {
           if (key.fromMe && !selfChat) continue;
 
           const phone = selfChat ? myPhone : await this.resolvePhone(sock, key.remoteJid, key.remoteJidAlt);
-          log.info(`WhatsApp mesajı alındı: ${selfChat ? "kendine mesaj" : phone ? "+" + phone : key.remoteJid}`);
+          log.info(
+            `WhatsApp mesajı alındı: ${selfChat ? "kendine mesaj" : phone ? "+" + phone : key.remoteJid}${hasImage ? " (görsel)" : ""}`,
+          );
+          let image: Buffer | undefined;
+          if (hasImage) {
+            try {
+              image = await downloadMediaMessage(m, "buffer", {}, { logger: silent, reuploadRequest: sock.updateMediaMessage });
+            } catch (e) {
+              log.warn(`Görsel indirilemedi: ${(e as Error).message}`);
+            }
+          }
           const msg: IncomingMessage = {
             chatId: key.remoteJid,
             phone,
             name: m.pushName ?? undefined,
             text,
+            image,
             id: key.id ?? "",
             isOwner: selfChat,
           };

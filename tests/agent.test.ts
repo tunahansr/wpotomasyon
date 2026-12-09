@@ -78,8 +78,8 @@ async function setup(steps: Step[], perms = { ...DEFAULT_PERMISSIONS, update: tr
     status: () => "bağlı",
   };
   const ctx: BotContext = { store, dbs, wa, agent: new Agent(llm, dbs) };
-  const send = (phone: string, text: string) =>
-    handleMessage(ctx, { chatId: `${phone}@s.whatsapp.net`, phone, text, id: "x" });
+  const send = (phone: string, text: string, image?: Buffer) =>
+    handleMessage(ctx, { chatId: `${phone}@s.whatsapp.net`, phone, text, image, id: "x" });
   return { llm, sent, send, dbs };
 }
 
@@ -157,6 +157,20 @@ describe("Claude ajanı", () => {
     ]);
     await send("905551112233", "tabloyu sil");
     expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain("Reddedildi");
+    await dbs.closeAll();
+  });
+
+  test("görsel küçültülüp Claude'a gönderilir", async () => {
+    const { Jimp } = await import("jimp");
+    const big = await new Jimp({ width: 3000, height: 2000, color: 0xffffffff }).getBuffer("image/jpeg");
+    const { llm, sent, send, dbs } = await setup([say("İrsaliye no: 123")]);
+    await send("905551112233", "", big);
+    expect(sent.at(-1)).toBe("İrsaliye no: 123");
+    const content = llm.calls[0]!.messages[0]!.content as Anthropic.Beta.BetaContentBlockParam[];
+    expect(content[0]!.type).toBe("image");
+    const data = (content[0] as Anthropic.Beta.BetaImageBlockParam).source as { data: string };
+    const img = await Jimp.read(Buffer.from(data.data, "base64"));
+    expect(Math.max(img.width, img.height)).toBe(1280);
     await dbs.closeAll();
   });
 

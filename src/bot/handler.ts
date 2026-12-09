@@ -1,4 +1,5 @@
 import type { Agent } from "../ai/agent";
+import { toWhatsApp } from "./format";
 import type { ConfigStore } from "../config/store";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
@@ -108,5 +109,5 @@ export async function handleMessage(ctx: BotContext, msg: IncomingMessage) {
   }
 
   await ctx.wa.typing(msg.chatId);
-  await reply(ctx, msg.chatId, await ctx.agent.ask(msg.chatId, user, msg.text));
+  await reply(ctx, msg.chatId, toWhatsApp(await ctx.agent.ask(msg.chatId, user, msg.text, msg.image)));
 }
