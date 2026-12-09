@@ -6,6 +6,15 @@ import { APP_VERSION } from "./version";
 
 const HEARTBEAT_MS = 5 * 60_000;
 
+/** Hata ile çıkar. Çift tıklamayla açıldıysa pencere hemen kapanmasın diye Enter bekler. */
+async function exitWithError(code: number): Promise<never> {
+  if (process.stdin.isTTY) {
+    process.stdout.write("\nKapatmak için Enter'a bas...");
+    await new Promise((r) => process.stdin.once("data", r));
+  }
+  process.exit(code);
+}
+
 /** Botu çalıştırır. Şimdilik: ayarları yükle, veritabanlarına bağlan, lisansı doğrula, heartbeat gönder. */
 export async function runBot() {
   pruneOldLogs();
@@ -13,13 +22,13 @@ export async function runBot() {
 
   if (!ConfigStore.exists()) {
     log.error('Ayar dosyası yok. Önce "wpotomasyon.exe ayar" ile kurulum yap.');
-    process.exit(2);
+    return exitWithError(2);
   }
   const store = ConfigStore.load();
   const licenseKey = store.licenseKey;
   if (!licenseKey) {
     log.error('Lisans anahtarı girilmemiş. "wpotomasyon.exe ayar" → Lisans anahtarı.');
-    process.exit(2);
+    return exitWithError(2);
   }
 
   const api = new ApiClient(store.data.serverBaseUrl, licenseKey, store.data.channel);
@@ -29,7 +38,7 @@ export async function runBot() {
   } catch (e) {
     const msg = e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message;
     log.error(`Lisans doğrulanamadı: ${msg}`);
-    process.exit(3);
+    return exitWithError(3);
   }
 
   const dbs = new DbManager(store);

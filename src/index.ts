@@ -1,3 +1,4 @@
+import { ConfigStore } from "./config/store";
 import { runSettings } from "./menu";
 import { runBot } from "./runner";
 import { log } from "./util/logger";
@@ -30,6 +31,12 @@ async function main() {
       return;
     case "":
     case "run":
+      // Çift tıklamayla ilk açılış: ayar dosyası yoksa kurulum menüsünü aç.
+      if (!ConfigStore.exists() && process.stdin.isTTY) {
+        console.log("Ayar dosyası bulunamadı. Kurulum menüsü açılıyor...\n");
+        await runSettings();
+        return;
+      }
       await runBot();
       return;
     default:
