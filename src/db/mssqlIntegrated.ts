@@ -15,10 +15,12 @@ import { groupColumns, type DbAdapter, type QueryOptions, type QueryResult } fro
 
 const HELPER = String.raw`
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $utf8 = New-Object System.Text.UTF8Encoding $false
-[Console]::InputEncoding = $utf8
-[Console]::OutputEncoding = $utf8
-function Send($o) { [Console]::Out.WriteLine((ConvertTo-Json -InputObject $o -Depth 6 -Compress)); [Console]::Out.Flush() }
+$stdin = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), $utf8)
+$stdout = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput(), $utf8)
+$stdout.AutoFlush = $true
+function Send($o) { $stdout.WriteLine((ConvertTo-Json -InputObject $o -Depth 6 -Compress)) }
 try {
   $conn = New-Object System.Data.SqlClient.SqlConnection($env:WPO_MSSQL_CS)
   $conn.Open()
@@ -28,10 +30,12 @@ try {
   exit 1
 }
 while ($true) {
-  $line = [Console]::In.ReadLine()
+  $line = $stdin.ReadLine()
   if ($line -eq $null -or $line -eq 'EXIT') { break }
-  $req = ConvertFrom-Json $line
+  $id = $null
   try {
+    $req = ConvertFrom-Json $line
+    $id = $req.id
     $cmd = $conn.CreateCommand()
     $cmd.CommandText = $req.sql
     $cmd.CommandTimeout = [int]$req.timeoutSec
@@ -59,9 +63,9 @@ while ($true) {
     }
     $hasRows = $r.FieldCount -gt 0
     $r.Close()
-    Send @{ id = $req.id; ok = $true; hasRows = $hasRows; rows = $rows; truncated = $truncated; affected = $r.RecordsAffected }
+    Send @{ id = $id; ok = $true; hasRows = $hasRows; rows = $rows; truncated = $truncated; affected = $r.RecordsAffected }
   } catch {
-    Send @{ id = $req.id; ok = $false; error = $_.Exception.Message }
+    Send @{ id = $id; ok = $false; error = $_.Exception.Message }
   }
 }
 $conn.Close()
@@ -112,7 +116,17 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
     }
     const encoded = Buffer.from(HELPER, "utf16le").toString("base64");
     this.proc = Bun.spawn(
-      ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
+      [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-OutputFormat",
+        "Text",
+        "-EncodedCommand",
+        encoded,
+      ],
       {
         stdin: "pipe",
         stdout: "pipe",
@@ -142,6 +156,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).trim();
         buf = buf.slice(nl + 1);
+        if (process.env.WPO_DEBUG) console.error("[mssql-integrated]", line.slice(0, 300));
         if (!line.startsWith("{")) continue;
         let msg: HelperResponse;
         try {
@@ -168,6 +183,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
   private async readStderr() {
     const decoder = new TextDecoder();
     for await (const chunk of this.proc!.stderr) this.stderr += decoder.decode(chunk);
+    if (process.env.WPO_DEBUG && this.stderr) console.error("[mssql-integrated stderr]", this.stderr);
   }
 
   private send(sql: string, opts: QueryOptions): Promise<HelperResponse> {

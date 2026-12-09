@@ -37,6 +37,7 @@ jobs:
       - name: Entegrasyon testi
         env:
           WPO_TEST_MSSQL_INTEGRATED: "1"
+          WPO_DEBUG: "1"
         run: bun test tests/mssqlIntegrated.test.ts
 
   build:
