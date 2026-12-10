@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { log } from "../util/logger";
 import { EXE_PATH } from "../util/paths";
@@ -84,7 +84,8 @@ export async function installUpdate(u: UpdateInfo): Promise<string> {
   const exePath = EXE_PATH;
   const dir = dirname(exePath);
   const newPath = join(dir, basename(exePath) + ".new");
-  const oldPath = join(dir, basename(exePath) + ".old");
+  // Her güncellemede farklı ad: önceki .old hâlâ kullanımdaysa (açık kalan eski pencere) silinemese de sorun olmaz.
+  const oldPath = join(dir, `${basename(exePath)}.${Date.now()}.old`);
 
   log.info(`Güncelleme indiriliyor: ${APP_VERSION} → ${u.version}`);
   const [bin, shaText] = await Promise.all([download(u.exeUrl), download(u.shaUrl).then((b) => b.toString("utf8"))]);
@@ -94,8 +95,8 @@ export async function installUpdate(u: UpdateInfo): Promise<string> {
     throw new Error("İndirilen dosyanın SHA-256 değeri tutmuyor. Güncelleme iptal edildi.");
   }
 
+  cleanupOldExe();
   writeFileSync(newPath, bin, { mode: 0o755 });
-  rmSync(oldPath, { force: true });
   renameSync(exePath, oldPath);
   try {
     renameSync(newPath, exePath);
@@ -107,17 +108,24 @@ export async function installUpdate(u: UpdateInfo): Promise<string> {
   return exePath;
 }
 
-/** Açılışta önceki güncellemeden kalan .old/.new dosyalarını siler. */
+/** Önceki güncellemelerden kalan .old/.new dosyalarını siler. Silinemeyen (kullanımdaki) dosya atlanır. */
 export function cleanupOldExe() {
   if (!isCompiledExe()) return;
-  for (const ext of [".old", ".new"]) {
-    const p = EXE_PATH + ext;
-    if (existsSync(p)) {
-      try {
-        rmSync(p, { force: true });
-      } catch {
-        // eski süreç hâlâ kapanıyor olabilir; bir sonraki açılışta silinir
-      }
+  const dir = dirname(EXE_PATH);
+  const base = basename(EXE_PATH).toLowerCase();
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  for (const n of names) {
+    const l = n.toLowerCase();
+    if (!l.startsWith(base + ".") || !(l.endsWith(".old") || l.endsWith(".new"))) continue;
+    try {
+      rmSync(join(dir, n), { force: true });
+    } catch {
+      // eski süreç hâlâ açık olabilir; sonraki açılışta tekrar denenir
     }
   }
 }
