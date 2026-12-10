@@ -203,6 +203,15 @@ describe("Claude ajanı", () => {
     await dbs.closeAll();
   });
 
+  test("3 boş sonuçtan sonra Claude'a aramayı bırakması söylenir", async () => {
+    const q = (i: number) => toolUse(`e${i}`, "run_sql", { database: "satis", sql: `SELECT id FROM siparis WHERE musteri = 'yok${i}'` });
+    const { llm, send, dbs } = await setup([q(1), q(2), q(3), say("Bulamadım, stok kodunu yazar mısın?")]);
+    await send("905551112233", "uslu fındık reçetesi");
+    expect(JSON.stringify(llm.calls[2]!.messages.at(-1))).not.toContain("YAZMA");
+    expect(JSON.stringify(llm.calls[3]!.messages.at(-1))).toContain("Başka sorgu YAZMA");
+    await dbs.closeAll();
+  });
+
   test("büyük sonuç kısaltılır", () => {
     const rows = Array.from({ length: 5000 }, (_, i) => ({ id: i, ad: "x".repeat(20) }));
     const out = formatRows(rows, false);

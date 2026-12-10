@@ -91,6 +91,8 @@ export function formatRows(rows: Record<string, unknown>[], truncated: boolean):
 export class Agent {
   private convs = new Map<string, Conversation>();
   private pending = new Map<string, PendingWrite>();
+  /** Bu sorudaki boş sonuçlu sorgu sayısı (sonsuz arama döngüsünü keser). */
+  private emptyCount = new Map<string, number>();
 
   constructor(
     private llm: LlmClient,
@@ -182,6 +184,7 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
       "Sayıları binlik ayırıcıyla yaz. Uzun listelerde ilk 10 kaydı göster ve toplamı söyle.",
       "Görsel gelirse (irsaliye, fatura, fiş vb.) önemli alanları çıkar: belge no, tarih, firma, kalemler (ürün, miktar, birim, fiyat), toplam. Okunamayan yeri uydurma, '?' yaz. Kullanıcı kaydetmek isterse şemaya göre run_sql ile INSERT öner.",
       "Bir sorgu hata verirse hatayı oku, düzeltip bir kez daha dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
+      "Ürün, cari veya belge ararken: tek sorguda ara (birkaç OR ile), kelimenin kökünü kullan (ör. 'fındıklı' için '%fındık%'). MSSQL'de Türkçe karakter ve büyük/küçük harf farkı için `kolon COLLATE Turkish_CI_AI LIKE N'%findik%'` kullan. Arama 2 denemede de boş dönerse DAHA FAZLA DENEME: bulamadığını söyle ve kullanıcıdan stok kodunu veya tam adı iste. Boş tabloları tekrar sorgulama.",
       "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat. Personel rolündeki kullanıcılar sadece okuyabilir.",
       "",
       "Veritabanları:",
@@ -250,6 +253,17 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
           }
           const r = await this.dbs.execute(db, sql, { by: user.phone });
           if (!r.ok) return { text: r.reason, isError: true };
+          if (r.result.rows.length === 0) {
+            const n = (this.emptyCount.get(chatId) ?? 0) + 1;
+            this.emptyCount.set(chatId, n);
+            if (n >= 3) {
+              return {
+                text:
+                  `0 satır. Bu soruda ${n} sorgu boş döndü. Başka sorgu YAZMA: kullanıcıya aradığını bulamadığını söyle ` +
+                  "ve stok kodunu, tam adını veya hangi tabloda olduğunu sor.",
+              };
+            }
+          }
           return { text: formatRows(r.result.rows, r.result.truncated) };
         }
         default:
@@ -292,6 +306,7 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
     c.lastAt = Date.now();
 
     const system = this.systemPrompt(user);
+    this.emptyCount.delete(chatId);
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
         // Son adımda araç kapatılır: Claude elindeki bilgiyle kısa bir cevap yazmak zorunda kalır.
@@ -317,6 +332,7 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
           in: res.usage?.input_tokens,
           out: res.usage?.output_tokens,
           cacheRead: res.usage?.cache_read_input_tokens,
+          cacheWrite: res.usage?.cache_creation_input_tokens,
         });
 
         if (res.stop_reason === "refusal") {
