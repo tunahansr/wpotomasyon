@@ -20,13 +20,34 @@ import {
 } from "../config/password";
 import { ConfigStore } from "../config/store";
 import { testConnection } from "../db/manager";
+import {
+  autostartEnabled,
+  disableAutostart,
+  enableAutostart,
+  readStatus,
+  runningPid,
+  startBackground,
+  stopBackground,
+  openMenuWindow,
+} from "../service/control";
+import { paths } from "../util/paths";
+import { APP_CHANNEL } from "../version";
+import { clearSession, pairDevice, sessionInfo } from "../whatsapp/baileys";
+import { ApiClient } from "../api/client";
+import QRCode from "qrcode";
+import { checkForUpdate, cleanupOldExe, installUpdate, isCompiledExe } from "../update/updater";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { log } from "../util/logger";
 import { APP_VERSION } from "../version";
 import { banner, color, fail, info, ok, pause } from "./ui";
 
+let availableUpdate: string | null = null;
+
 export async function runSettings() {
+  cleanupOldExe();
   const store = ConfigStore.load();
-  banner(APP_VERSION, store.data.channel);
+  banner(APP_VERSION, store.channel);
 
   if (!store.data.admin) {
     await firstSetup(store);
@@ -34,7 +55,62 @@ export async function runSettings() {
     return;
   }
 
+  if (isCompiledExe()) {
+    // Arka planda sessizce kontrol et; ana menüde gösterilir.
+    void checkForUpdate(store.channel)
+      .then((u) => (availableUpdate = u?.version ?? null))
+      .catch(() => {});
+  }
+  await ensureBotVersion();
+  const savesBefore = store.saveCount;
   await mainMenu(store);
+  await onExit(store, store.saveCount !== savesBefore);
+}
+
+async function onExit(store: ConfigStore, changed: boolean) {
+  const pid = runningPid();
+  if (pid && changed) {
+    if (await confirm({ message: "Ayarlar değişti. Bot yeniden başlatılsın mı?", default: true })) {
+      await restartBot();
+    }
+  } else if (!pid && (store.licenseKey || APP_CHANNEL === "test")) {
+    if (await confirm({ message: "Bot şu an çalışmıyor. Arka planda başlatılsın mı?", default: true })) {
+      await startBot();
+    }
+  }
+  console.log(color.gray("Çıkıldı. Bot arka planda çalışmaya devam eder; bu pencereyi kapatabilirsin."));
+}
+
+/** Arka plandaki bot bu exe'den farklı bir sürümse durdurup bu sürümle yeniden başlatır. */
+async function ensureBotVersion() {
+  const pid = runningPid();
+  if (!pid) return;
+  const st = readStatus();
+  if (st && st.version !== APP_VERSION) {
+    info(`Arka planda eski sürüm (${st.version}) çalışıyor. Bot ${APP_VERSION} ile yeniden başlatılıyor...`);
+    log.info(`Menü, botu ${st.version} → ${APP_VERSION} sürümüne geçirmek için yeniden başlatıyor.`);
+    await restartBot();
+    await pause();
+  }
+}
+
+async function startBot() {
+  info("Bot başlatılıyor...");
+  const r = await startBackground();
+  if (r.ok) ok(`Bot arka planda çalışıyor (PID ${r.pid}).`);
+  else {
+    fail(`Bot başlatılamadı: ${r.error}`);
+    log.error(`Bot menüden başlatılamadı: ${r.error}`);
+  }
+}
+
+async function restartBot() {
+  info("Bot durduruluyor...");
+  if (!(await stopBackground())) {
+    fail("Bot durdurulamadı.");
+    return;
+  }
+  await startBot();
 }
 
 // ───────────────────────── Şifre ─────────────────────────
@@ -143,23 +219,37 @@ async function changePassword(store: ConfigStore) {
 
 async function mainMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     printStatus(store.data, store);
     const choice = await select({
       message: "Ne yapmak istiyorsun?",
       pageSize: 12,
       choices: [
+        { name: runningPid() ? "Bot: durdur / yeniden başlat" : "Bot: arka planda başlat", value: "bot" },
         { name: "Veritabanı bağlantıları ve yetkileri", value: "db" },
         { name: "Yetkili WhatsApp numaraları", value: "users" },
         { name: "WhatsApp bağlantısı", value: "wa" },
         { name: "Lisans anahtarı", value: "license" },
-        { name: `Güncelleme kanalı (${store.data.channel})`, value: "channel" },
+        { name: `Claude bağlantısı (${claudeModeLabel(store)})`, value: "claude" },
+        { name: `Güncellemeler (${APP_VERSION}, kanal: ${store.channel})`, value: "updates" },
+        { name: `Windows açılışında otomatik başlat (${autostartEnabled() ? "açık" : "kapalı"})`, value: "autostart" },
+        { name: "Son logları göster", value: "logs" },
         { name: "Şifre değiştir", value: "password" },
         { name: "Gelişmiş: sunucu adresi", value: "server" },
         { name: "Çıkış", value: "exit" },
       ],
     });
     switch (choice) {
+      case "bot":
+        await botMenu();
+        break;
+      case "autostart":
+        await autostartMenu();
+        break;
+      case "logs":
+        showLogs();
+        await pause();
+        break;
       case "db":
         await dbMenu(store);
         break;
@@ -167,14 +257,16 @@ async function mainMenu(store: ConfigStore) {
         await usersMenu(store);
         break;
       case "wa":
-        info("WhatsApp bağlantısı bir sonraki sürümde bu menüye eklenecek (QR kod burada görünecek).");
-        await pause();
+        await whatsappMenu(store);
         break;
       case "license":
         await licenseMenu(store);
         break;
-      case "channel":
-        await channelMenu(store);
+      case "claude":
+        await claudeMenu(store);
+        break;
+      case "updates":
+        await updatesMenu(store);
         break;
       case "password":
         await changePassword(store);
@@ -184,17 +276,218 @@ async function mainMenu(store: ConfigStore) {
         await serverMenu(store);
         break;
       case "exit":
-        console.log(color.gray("Çıkıldı."));
         return;
     }
   }
 }
 
 function printStatus(cfg: AppConfig, store: ConfigStore) {
+  const pid = runningPid();
+  const st = pid ? readStatus() : null;
+  console.log(`  Bot            ${pid ? color.green(`● çalışıyor (PID ${pid})`) : color.yellow("○ durdu")}`);
+  if (st) {
+    console.log(`  Lisans durumu  ${st.license}`);
+    for (const d of st.databases) {
+      console.log(`    ${d.name.padEnd(14)} ${d.connected ? color.green("bağlı") : color.red("bağlı değil")}${d.error ? color.gray(" " + d.error.slice(0, 60)) : ""}`);
+    }
+  }
+  if (availableUpdate) console.log(color.cyan(`  Yeni sürüm var: ${availableUpdate} (Güncellemeler menüsünden kur)`));
   const lic = store.data.licenseKeyEnc ? color.green("girildi") : color.yellow("girilmedi");
   console.log(`  Lisans         ${lic}`);
   console.log(`  Veritabanları  ${cfg.databases.length} bağlantı`);
   console.log(`  Yetkililer     ${cfg.users.length} numara\n`);
+}
+
+// ───────────────────────── WhatsApp ─────────────────────────
+
+async function whatsappMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.channel);
+    console.log(color.bold("WhatsApp bağlantısı\n"));
+    const provider = store.data.whatsapp.provider;
+    if (provider === "baileys") {
+      const s = sessionInfo();
+      console.log(`  Tip      QR ile bağlı cihaz (telefondaki WhatsApp / WhatsApp Business uygulaması)`);
+      console.log(`  Durum    ${s.paired ? color.green(`eşleşmiş (+${s.me ?? "?"})`) : color.yellow("eşleşmemiş")}\n`);
+      info("Numara bir telefonda açık olmalı. Telefon: WhatsApp → Bağlı cihazlar → Cihaz bağla.\n");
+    } else {
+      console.log(`  Tip      Resmi WhatsApp Business Cloud API (Meta)`);
+      info("\n  Numara telefonda açık olmak zorunda değil. Mesajlar Meta'dan sunucumuza gelir,");
+      info("  exe onları sunucudan alır. Numara bilgileri (Phone Number ID, erişim anahtarı)");
+      info("  lisansa yönetim panelinden tanımlanır; burada girilmez.\n");
+    }
+
+    const choices =
+      provider === "baileys"
+        ? [
+            { name: "QR kod ile bağla", value: "qr" },
+            { name: "Eşleştirme kodu ile bağla (QR okutamıyorsan)", value: "code" },
+            ...(sessionInfo().paired ? [{ name: color.red("Oturumu sıfırla (bağlantıyı kaldır)"), value: "reset" }] : []),
+            { name: "Bağlantı tipini değiştir → Business Cloud API", value: "switch" },
+            { name: "‹ Geri", value: "back" },
+          ]
+        : [
+            { name: "Sunucudan Business API durumunu kontrol et", value: "check" },
+            { name: "Bağlantı tipini değiştir → QR ile bağlı cihaz", value: "switch" },
+            { name: "‹ Geri", value: "back" },
+          ];
+    const choice = await select({ message: "İşlem:", choices });
+    if (choice === "back") return;
+
+    if (choice === "switch") {
+      store.data.whatsapp.provider = provider === "baileys" ? "cloud" : "baileys";
+      store.save();
+      log.audit("WhatsApp bağlantı tipi değişti", { provider: store.data.whatsapp.provider });
+      continue;
+    }
+    if (choice === "check") {
+      await checkCloud(store);
+      await pause();
+      continue;
+    }
+    if (choice === "reset") {
+      if (await confirm({ message: "WhatsApp oturumu silinsin mi? Yeniden QR okutman gerekir.", default: false })) {
+        const wasRunning = !!runningPid();
+        if (wasRunning) await stopBackground();
+        clearSession();
+        log.audit("WhatsApp oturumu sıfırlandı");
+        ok("Oturum silindi. Telefondaki Bağlı cihazlar listesinden de kaldırabilirsin.");
+        await pause();
+      }
+      continue;
+    }
+    await pair(choice as "qr" | "code");
+    await pause();
+  }
+}
+
+async function pair(method: "qr" | "code") {
+  let phone: string | undefined;
+  if (method === "code") {
+    phone = (
+      await input({
+        message: "Bağlanacak WhatsApp numarası (ülke koduyla, örnek 905551112233):",
+        validate: (v) => (v.replace(/\D/g, "").length >= 10 ? true : "Geçerli bir numara gir."),
+      })
+    ).replace(/\D/g, "");
+  }
+
+  const wasRunning = !!runningPid();
+  if (wasRunning) {
+    info("Eşleştirme için bot geçici olarak durduruluyor...");
+    await stopBackground();
+  }
+  if (sessionInfo().paired) clearSession();
+
+  info("WhatsApp'a bağlanılıyor...");
+  const r = await pairDevice({
+    method,
+    phone,
+    onQr: async (qr) => {
+      const art = await QRCode.toString(qr, { type: "terminal", small: true });
+      console.clear();
+      console.log(color.bold("Telefonda: WhatsApp → Ayarlar → Bağlı cihazlar → Cihaz bağla\n"));
+      console.log(art);
+      info("QR kod yaklaşık 20 saniyede bir yenilenir. İptal için Ctrl+C.");
+    },
+    onCode: (code) => {
+      console.log();
+      console.log(color.bold("Telefonda: WhatsApp → Bağlı cihazlar → Cihaz bağla → Bunun yerine telefon numarasıyla bağlan"));
+      console.log(`\n  Eşleştirme kodu:  ${color.cyan(color.bold(code.match(/.{1,4}/g)?.join("-") ?? code))}\n`);
+    },
+    onStatus: (m) => info(m),
+  });
+
+  if (r.ok) {
+    ok(`WhatsApp bağlandı${r.me ? ` (+${r.me})` : ""}.`);
+    log.audit("WhatsApp eşleştirildi", { me: r.me });
+    if (runningPid()) await stopBackground();
+    await startBot();
+    info("Test için: yetkili bir numaradan veya telefondaki \"kendine mesaj\" sohbetinden /durum yaz.");
+  } else {
+    fail(r.error);
+    log.warn(`WhatsApp eşleştirme başarısız: ${r.error}`);
+    if (wasRunning) await startBot();
+  }
+}
+
+async function checkCloud(store: ConfigStore) {
+  const key = store.licenseKey;
+  if (!key) {
+    fail("Önce lisans anahtarını gir.");
+    return;
+  }
+  try {
+    const api = new ApiClient(store.data.serverBaseUrl, key, store.channel);
+    await api.activate();
+    const i = await api.whatsappInfo();
+    if (i.configured) ok(`Business API tanımlı: ${i.displayPhoneNumber ?? "?"} ${i.verifiedName ?? ""} (kalite: ${i.qualityRating ?? "?"})`);
+    else fail("Bu lisans için Business API henüz panelden tanımlanmamış.");
+  } catch (e) {
+    fail(`Sunucuya ulaşılamadı: ${(e as Error).message}`);
+  }
+}
+
+// ───────────────────────── Bot ─────────────────────────
+
+async function botMenu() {
+  const pid = runningPid();
+  if (!pid) {
+    await startBot();
+    await pause();
+    return;
+  }
+  const action = await select({
+    message: `Bot çalışıyor (PID ${pid}).`,
+    choices: [
+      { name: "Yeniden başlat (ayar değişikliklerini uygular)", value: "restart" },
+      { name: "Durdur", value: "stop" },
+      { name: "‹ Geri", value: "back" },
+    ],
+  });
+  if (action === "restart") await restartBot();
+  if (action === "stop") {
+    if (await stopBackground()) ok("Bot durduruldu.");
+    else fail("Bot durdurulamadı.");
+  }
+  if (action !== "back") await pause();
+}
+
+async function autostartMenu() {
+  if (process.platform !== "win32") {
+    info("Bu özellik sadece Windows'ta çalışır.");
+    await pause();
+    return;
+  }
+  if (autostartEnabled()) {
+    if (await confirm({ message: "Otomatik başlatma kapatılsın mı?", default: false })) {
+      if (disableAutostart()) ok("Otomatik başlatma kapatıldı.");
+      else fail("Kapatılamadı.");
+    }
+  } else {
+    const r = enableAutostart();
+    if (r.ok && r.mode === "system") {
+      ok("Bot, bilgisayar açıldıktan 1 dakika sonra kendiliğinden başlayacak (SYSTEM hesabıyla).");
+      info("Not: MSSQL parolasız Windows girişi bu durumda SYSTEM hesabıyla yapılır.");
+    } else if (r.ok) {
+      ok("Bot, bu Windows kullanıcısı oturum açınca kendiliğinden başlayacak.");
+      info("Bilgisayar açılışında (oturum açmadan) başlaması için exe'yi bir kez yönetici olarak açıp bu ayarı tekrar yap.");
+    } else fail(`Ayarlanamadı: ${r.error}`);
+  }
+  await pause();
+}
+
+function showLogs() {
+  const file = join(paths.logDir, `${new Date().toISOString().slice(0, 10)}.log`);
+  if (!existsSync(file)) {
+    info("Bugün için log yok.");
+    return;
+  }
+  const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+  console.log(color.gray(`${file} (son 30 satır)\n`));
+  for (const l of lines.slice(-30)) {
+    console.log(l.includes("[ERROR]") ? color.red(l) : l.includes("[WARN]") ? color.yellow(l) : l);
+  }
 }
 
 // ───────────────────────── Veritabanları ─────────────────────────
@@ -207,7 +500,7 @@ function permSummary(d: DbConnectionConfig) {
 
 async function dbMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold("Veritabanı bağlantıları\n"));
     const dbs = store.data.databases;
     const choice = await select({
@@ -284,9 +577,53 @@ async function dbForm(store: ConfigStore, existing?: DbConnectionConfig): Promis
     (await number({ message: "Port:", default: existing?.port ?? DEFAULT_PORTS[type], min: 1, max: 65535 })) ??
     DEFAULT_PORTS[type];
   base.database = await input({ message: "Veritabanı adı:", default: existing?.database });
-  base.user = await input({ message: "Kullanıcı adı:", default: existing?.user });
+
+  if (type === "mssql") {
+    base.authType = (await select({
+      message: "Kimlik doğrulama:",
+      default: existing?.authType ?? "sql",
+      choices: [
+        { name: "SQL Server girişi (kullanıcı adı + parola)", value: "sql" },
+        { name: "Windows girişi, parolasız (bu bilgisayardaki Windows oturumuyla)", value: "integrated" },
+        { name: "Windows girişi, parolalı (alan adı\\kullanıcı + Windows parolası)", value: "windows" },
+      ],
+    })) as "sql" | "windows" | "integrated";
+  } else {
+    delete base.authType;
+  }
+  const windowsAuth = type === "mssql" && base.authType === "windows";
+
+  if (type === "mssql" && base.authType === "integrated") {
+    info("Giriş, exe'yi çalıştıran Windows hesabıyla yapılır. Servis olarak çalışırsa servisin hesabı kullanılır.");
+    info("Adlandırılmış örnek için sunucuya PC\\SQLEXPRESS yazabilirsin.");
+    delete base.domain;
+    delete base.user;
+    delete base.passwordEnc;
+    base.encrypt = await confirm({ message: "TLS şifreleme kullanılsın mı?", default: existing?.encrypt ?? false });
+    base.trustServerCertificate = await confirm({
+      message: "Sunucu sertifikasına güvenilsin mi (kendinden imzalı)?",
+      default: existing?.trustServerCertificate ?? true,
+    });
+    return base;
+  }
+
+  if (windowsAuth) {
+    info("Windows girişi NTLM ile yapılır. Windows hesabının parolası gerekir.");
+    base.domain = await input({
+      message: "Alan adı (domain) veya bilgisayar adı:",
+      default: existing?.domain ?? process.env.USERDOMAIN ?? "",
+    });
+    base.user = await input({
+      message: "Windows kullanıcı adı:",
+      default: existing?.user ?? process.env.USERNAME ?? "",
+    });
+  } else {
+    delete base.domain;
+    base.user = await input({ message: "Kullanıcı adı:", default: existing?.user });
+  }
   const pw = await password({
-    message: existing ? "Parola (değiştirmeyeceksen boş bırak):" : "Parola:",
+    message:
+      (windowsAuth ? "Windows parolası" : "Parola") + (existing ? " (değiştirmeyeceksen boş bırak):" : ":"),
     mask: "*",
   });
   if (pw) base.passwordEnc = store.seal(pw);
@@ -310,9 +647,20 @@ async function runTest(store: ConfigStore, d: DbConnectionConfig) {
 
 async function dbDetail(store: ConfigStore, d: DbConnectionConfig) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold(`${d.name}  ·  ${DB_TYPE_LABELS[d.type]}`));
     console.log(color.gray(d.type === "sqlite" ? d.filePath ?? "" : `${d.host}:${d.port} / ${d.database}`));
+    if (d.type === "mssql") {
+      console.log(
+        color.gray(
+          d.authType === "integrated"
+            ? "Windows girişi: parolasız (oturum hesabı)"
+            : d.authType === "windows"
+              ? `Windows girişi: ${d.domain ? d.domain + "\\" : ""}${d.user}`
+              : `SQL girişi: ${d.user}`,
+        ),
+      );
+    }
     console.log();
     console.log(`  Yetkiler        ${permSummary(d)}`);
     console.log(`  Yapı değiştirme ${color.gray("her zaman yasak (CREATE, ALTER, DROP, TRUNCATE)")}`);
@@ -414,7 +762,7 @@ const ROLE_LABELS: Record<Role, string> = {
 
 async function usersMenu(store: ConfigStore) {
   for (;;) {
-    banner(APP_VERSION, store.data.channel);
+    banner(APP_VERSION, store.channel);
     console.log(color.bold("Yetkili WhatsApp numaraları\n"));
     info("Listede olmayan numaralardan gelen mesajlara cevap verilmez.\n");
     const users = store.data.users;
@@ -481,6 +829,41 @@ async function usersMenu(store: ConfigStore) {
 
 // ───────────────────────── Diğer ─────────────────────────
 
+function claudeModeLabel(store: ConfigStore) {
+  return store.data.licenseKeyEnc ? "sunucu üzerinden" : "kapalı (lisans yok)";
+}
+
+async function claudeMenu(store: ConfigStore) {
+  banner(APP_VERSION, store.channel);
+  console.log(color.bold("Claude bağlantısı\n"));
+  info("  Claude, lisansla sunucu üzerinden çalışır. Anthropic anahtarı ve model sunucu panelinden ayarlanır.\n");
+  const key = store.licenseKey;
+  if (!key) {
+    fail("Önce lisans anahtarını gir.");
+    await pause();
+    return;
+  }
+  if (!(await confirm({ message: "Sunucu üzerinden Claude'a deneme isteği gönderilsin mi?", default: true }))) return;
+  info("Deneniyor...");
+  try {
+    const api = new ApiClient(store.data.serverBaseUrl, key, store.channel);
+    await api.activate();
+    const r = await api.claudeMessages<{ model?: string; content?: { type: string; text?: string }[] }>({
+      system: "Kısa cevap ver.",
+      messages: [{ role: "user", content: "Sadece 'tamam' yaz." }],
+      max_tokens: 1000,
+      metadata: { conversationId: "menu-test", requestKind: "test" },
+    });
+    const text = r.content?.find((b) => b.type === "text")?.text ?? "";
+    ok(`Claude çalışıyor (model: ${r.model ?? "?"}). Cevap: ${text.slice(0, 80)}`);
+  } catch (e) {
+    const err = e as { code?: string; status?: number; message: string };
+    fail(`Claude isteği başarısız: ${err.code ? err.code + " " : ""}${err.status ? "(" + err.status + ") " : ""}${err.message}`);
+    info("Sunucu panelinde Anthropic anahtarını ve model seçimini kontrol et.");
+  }
+  await pause();
+}
+
 async function licenseMenu(store: ConfigStore) {
   const current = store.licenseKey;
   if (current) info(`Mevcut lisans: ${current.slice(0, 8)}…${current.slice(-4)}`);
@@ -497,17 +880,93 @@ async function licenseMenu(store: ConfigStore) {
   }
 }
 
-async function channelMenu(store: ConfigStore) {
-  store.data.channel = (await select({
-    message: "Güncelleme kanalı:",
-    default: store.data.channel,
-    choices: [
-      { name: "stable (tüm müşteriler, önerilen)", value: "stable" },
-      { name: "test (deneme sürümleri)", value: "test" },
-    ],
-  })) as "stable" | "test";
-  store.save();
-  log.audit("Güncelleme kanalı değişti", { channel: store.data.channel });
+async function updatesMenu(store: ConfigStore) {
+  for (;;) {
+    banner(APP_VERSION, store.channel);
+    console.log(color.bold("Güncellemeler\n"));
+    console.log(`  Bu sürüm              ${APP_VERSION}`);
+    console.log(`  Kanal                 ${store.channel}${store.data.channelSetByUser ? "" : color.gray(" (exe'nin kanalı)")}`);
+    console.log(`  Otomatik güncelleme   ${store.autoUpdate ? color.green("açık") : color.yellow("kapalı")}`);
+    info("\n  Bot açıkken 6 saatte bir yeni sürüm kontrol edilir ve kendiliğinden kurulur.\n");
+    const choice = await select({
+      message: "İşlem:",
+      choices: [
+        { name: "Şimdi kontrol et ve güncelle", value: "check" },
+        { name: "Kanal değiştir", value: "channel" },
+        { name: `Otomatik güncellemeyi ${store.autoUpdate ? "kapat" : "aç"}`, value: "auto" },
+        { name: "‹ Geri", value: "back" },
+      ],
+    });
+    if (choice === "back") return;
+    if (choice === "channel") {
+      store.data.channel = (await select({
+        message: "Güncelleme kanalı:",
+        default: store.channel,
+        choices: [
+          { name: "stable (tüm müşteriler, önerilen)", value: "stable" },
+          { name: "test (deneme sürümleri)", value: "test" },
+        ],
+      })) as "stable" | "test";
+      store.data.channelSetByUser = true;
+      store.save();
+      log.audit("Güncelleme kanalı değişti", { channel: store.data.channel });
+    }
+    if (choice === "auto") {
+      store.data.autoUpdate = !store.autoUpdate;
+      store.save();
+      log.audit("Otomatik güncelleme değişti", { autoUpdate: store.data.autoUpdate });
+    }
+    if (choice === "check") {
+      const updated = await updateNow(store);
+      if (updated) {
+        if (openMenuWindow()) {
+          ok("Menü yeni sürümle yeni pencerede açılıyor. Bu pencere kapanacak.");
+          await Bun.sleep(1500);
+        } else {
+          console.log(color.yellow("\nYeni sürüm kuruldu. Exe'yi yeniden aç."));
+          await pause();
+        }
+        process.exit(0);
+      }
+      await pause();
+    }
+  }
+}
+
+/** Menüden elle güncelleme. Kurulduysa true döner. */
+async function updateNow(store: ConfigStore): Promise<boolean> {
+  if (!isCompiledExe()) {
+    info("Geliştirme modunda güncelleme yapılmaz.");
+    return false;
+  }
+  info("Yeni sürüm kontrol ediliyor...");
+  let u;
+  try {
+    u = await checkForUpdate(store.channel);
+  } catch (e) {
+    fail((e as Error).message);
+    return false;
+  }
+  if (!u) {
+    ok(`En güncel sürümü kullanıyorsun (${APP_VERSION}).`);
+    return false;
+  }
+  if (!(await confirm({ message: `Yeni sürüm var: ${u.version}. Kurulsun mu?`, default: true }))) return false;
+  const wasRunning = !!runningPid();
+  if (wasRunning) {
+    info("Bot durduruluyor...");
+    await stopBackground();
+  }
+  try {
+    await installUpdate(u);
+    ok(`${u.version} kuruldu.`);
+  } catch (e) {
+    fail(`Güncelleme başarısız: ${(e as Error).message}`);
+    if (wasRunning) await startBot();
+    return false;
+  }
+  await startBot(); // yeni exe ile başlar
+  return true;
 }
 
 async function serverMenu(store: ConfigStore) {

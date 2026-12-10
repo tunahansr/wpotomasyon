@@ -131,3 +131,17 @@ export function stripHiddenColumns(rows: Record<string, unknown>[], hiddenColumn
   const cols = new Set(hiddenColumns.map((h) => splitHidden(h).column));
   return rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !cols.has(k.toLowerCase()))));
 }
+
+/** INSERT/UPDATE'in yazdığı kolonlar (tablo adı küçük harf, şema öneki olmadan). */
+export function writeColumns(sql: string, type: DbType): { table: string; column: string }[] {
+  const database = DIALECT[type];
+  try {
+    return parser
+      .columnList(sql, { database })
+      .map((ref) => ref.split("::") as [string, string, string])
+      .filter(([op, tbl, col]) => (op === "insert" || op === "update") && col !== "(.*)" && tbl && tbl !== "null")
+      .map(([, tbl, col]) => ({ table: lastPart(tbl), column: col.replace(/[\[\]"`]/g, "").toLowerCase() }));
+  } catch {
+    return [];
+  }
+}

@@ -64,5 +64,6 @@ describe("ayar dosyası", () => {
     const again = ConfigStore.load();
     expect(again.licenseKey).toBe("WPO-AAAA-BBBB-CCCC-DDDD");
     expect(again.open(again.data.databases[0]!.passwordEnc)).toBe("db-parolasi");
-  });
+    // Windows'ta DPAPI için PowerShell açılıyor; soğuk başlangıçta 5 sn'yi aşabiliyor.
+  }, 60_000);
 });

@@ -40,7 +40,8 @@ export class MySqlAdapter implements DbAdapter {
 
   async getSchema() {
     const [rows] = await this.p.query(
-      `SELECT table_name AS table_name, column_name AS column_name, data_type AS data_type, is_nullable AS is_nullable
+      `SELECT table_name AS table_name, column_name AS column_name, data_type AS data_type, is_nullable AS is_nullable,
+              CASE WHEN extra LIKE '%auto_increment%' OR extra LIKE '%GENERATED%' THEN 'YES' ELSE 'NO' END AS is_auto
          FROM information_schema.columns
         WHERE table_schema = DATABASE()
         ORDER BY table_name, ordinal_position`,

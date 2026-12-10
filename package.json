@@ -13,16 +13,25 @@
     "build:local": "bun run scripts/build.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@inquirer/prompts": "^8.0.0",
+    "baileys": "7.2.0",
+    "jimp": "^2.3.0",
     "mssql": "^12.0.0",
     "mysql2": "^3.15.0",
     "node-sql-parser": "^5.3.0",
-    "pg": "^8.16.0"
+    "pg": "^8.16.0",
+    "pino": "9",
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "@types/bun": "latest",
     "@types/mssql": "^9.1.7",
     "@types/pg": "^8.15.0",
+    "@types/qrcode": "^1.5.6",
     "typescript": "^5.9.0"
+  },
+  "patchedDependencies": {
+    "baileys-core@0.6.1": "patches/baileys-core@0.6.1.patch"
   }
 }

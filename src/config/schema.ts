@@ -42,6 +42,15 @@ export interface DbConnectionConfig {
   passwordEnc?: string;
   /** Sadece SQLite için. */
   filePath?: string;
+  /**
+   * MSSQL kimlik doğrulama:
+   * - "sql": SQL Server kullanıcı adı/parola
+   * - "windows": Windows hesabı (NTLM). Alan adı + Windows kullanıcı adı + Windows parolası.
+   * - "integrated": Parolasız; exe'yi çalıştıran Windows oturumuyla giriş (SSPI).
+   */
+  authType?: "sql" | "windows" | "integrated";
+  /** MSSQL Windows girişi için alan adı (domain) veya bilgisayar adı. */
+  domain?: string;
   /** MSSQL: TLS kullan. */
   encrypt?: boolean;
   /** MSSQL: kendinden imzalı sertifikaya güven. */
@@ -80,7 +89,11 @@ export interface AppConfig {
   masterKeyProtected: string | null;
   licenseKeyEnc: string | null;
   serverBaseUrl: string;
+  /** Güncelleme kanalı. Kullanıcı seçmediyse exe'nin kendi kanalı kullanılır (bkz. ConfigStore.channel). */
   channel: "stable" | "test";
+  channelSetByUser?: boolean;
+  /** Bot yeni sürümü kendiliğinden kursun mu? */
+  autoUpdate?: boolean;
   whatsapp: { provider: "baileys" | "cloud" };
   databases: DbConnectionConfig[];
   users: AuthorizedUser[];

@@ -37,6 +37,15 @@ export interface UpdateInfo {
   notes: string;
 }
 
+export interface CloudEvent {
+  type: "message";
+  id: string;
+  from: string;
+  name?: string;
+  text: string;
+  timestamp: string;
+}
+
 export class ApiClient {
   private token: string | null = null;
   private tokenExpiresAt = 0;
@@ -104,6 +113,36 @@ export class ApiClient {
   /** Anthropic Messages API gövdesi (model hariç). Cevap Anthropic'in cevabıdır. */
   claudeMessages<T = unknown>(body: Record<string, unknown>) {
     return this.request<T>("POST", "/claude/messages", body, true, 120_000);
+  }
+
+  /** Business Cloud API: sunucuda bekleyen gelen mesajlar (uzun bekleme). */
+  whatsappEvents(cursor: string | null, waitSec = 25) {
+    const q = new URLSearchParams({ wait: String(waitSec) });
+    if (cursor) q.set("after", cursor);
+    return this.request<{ cursor: string | null; events: CloudEvent[] }>(
+      "GET",
+      `/whatsapp/events?${q}`,
+      undefined,
+      true,
+      (waitSec + 15) * 1000,
+    );
+  }
+
+  whatsappSend(to: string, text: string) {
+    return this.request<{ messageId: string }>("POST", "/whatsapp/send", { to, text });
+  }
+
+  whatsappTyping(messageId: string) {
+    return this.request<{ ok: true }>("POST", "/whatsapp/typing", { messageId });
+  }
+
+  whatsappInfo() {
+    return this.request<{
+      configured: boolean;
+      displayPhoneNumber?: string;
+      verifiedName?: string;
+      qualityRating?: string;
+    }>("GET", "/whatsapp/info");
   }
 
   latestUpdate() {

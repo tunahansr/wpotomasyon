@@ -10,11 +10,54 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Yayınlanacak sürüm (örnek 0.1.0-beta.1 = test kanalı, 0.1.0 = stable). Boş = sadece test build."
+        required: false
+        default: ""
 
 permissions:
   contents: write
 
 jobs:
+  # Parolasız Windows girişini gerçek bir SQL Server (LocalDB) üzerinde dener.
+  mssql-integrated:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - run: bun install --frozen-lockfile
+      - name: SQL Server LocalDB hazırla
+        shell: pwsh
+        run: |
+          if (-not (Get-Command sqllocaldb -ErrorAction SilentlyContinue)) {
+            choco install sqllocaldb -y --no-progress
+            $env:PATH += ";C:\Program Files\Microsoft SQL Server\160\Tools\Binn;C:\Program Files\Microsoft SQL Server\150\Tools\Binn"
+          }
+          sqllocaldb info
+          sqllocaldb create MSSQLLocalDB -s
+          sqllocaldb info MSSQLLocalDB
+      - name: Entegrasyon testi
+        env:
+          WPO_TEST_MSSQL_INTEGRATED: "1"
+          WPO_DEBUG: "1"
+        run: bun test tests/mssqlIntegrated.test.ts
+
+  # Derlenmiş exe WhatsApp sunucusuna bağlanıp QR üretebiliyor mu?
+  whatsapp-qr:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - run: bun install --frozen-lockfile
+      - run: bun run scripts/build.ts --target bun-windows-x64 --outfile dist/wpotomasyon.exe
+      - name: QR testi
+        run: ./dist/wpotomasyon.exe wa-qr-test
+
   build:
     runs-on: windows-latest
     steps:
@@ -36,9 +79,17 @@ jobs:
       - name: Sürüm ve kanal
         id: meta
         shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.release_version }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ -n "$INPUT_VERSION" ]]; then
+            VERSION="${INPUT_VERSION#v}"
+            [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Geçersiz sürüm: $VERSION"; exit 1; }
+            if [[ "$VERSION" == *-* ]]; then CHANNEL=test; else CHANNEL=stable; fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF_NAME#v}"
+            echo "release=true" >> "$GITHUB_OUTPUT"
             if [[ "$VERSION" == *-* ]]; then CHANNEL=test; else CHANNEL=stable; fi
           else
             BASE=$(node -p "require('./package.json').version")
@@ -56,6 +107,16 @@ jobs:
         shell: bash
         run: ./dist/wpotomasyon.exe --version
 
+      - name: Arka plan çalışma testi (baslat / durum / durdur)
+        run: bun run scripts/e2e-service.ts dist/wpotomasyon.exe
+
+      - name: Otomatik güncelleme testi
+        shell: bash
+        run: |
+          bun run scripts/build.ts --target bun-windows-x64 --version 0.0.1-beta.1 --outfile e2e/old.exe
+          bun run scripts/build.ts --target bun-windows-x64 --version 0.0.2-beta.1 --outfile e2e/new.exe
+          bun run scripts/e2e-update.ts e2e/old.exe e2e/new.exe 0.0.2-beta.1
+
       - name: Artifact yükle
         uses: actions/upload-artifact@v4
         with:
@@ -66,9 +127,12 @@ jobs:
           retention-days: 14
 
       - name: Release yayınla
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: steps.meta.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.meta.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ steps.meta.outputs.version }}${{ steps.meta.outputs.channel == 'test' && ' (test)' || '' }}
           prerelease: ${{ steps.meta.outputs.channel == 'test' }}
           generate_release_notes: true
           files: |

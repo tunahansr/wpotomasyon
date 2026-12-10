@@ -2,9 +2,10 @@ import type { ConfigStore } from "../config/store";
 import type { DbConnectionConfig } from "../config/schema";
 import { log } from "../util/logger";
 import { MsSqlAdapter } from "./mssql";
+import { MsSqlIntegratedAdapter } from "./mssqlIntegrated";
 import { MySqlAdapter } from "./mysql";
 import { PostgresAdapter } from "./postgres";
-import { checkSql, stripHiddenColumns } from "./sqlGuard";
+import { checkSql, stripHiddenColumns, writeColumns } from "./sqlGuard";
 import { SqliteAdapter } from "./sqlite";
 import type { DbAdapter, QueryResult, TableInfo } from "./types";
 
@@ -13,7 +14,7 @@ export function createAdapter(cfg: DbConnectionConfig, password: string | null):
     case "mysql":
       return new MySqlAdapter(cfg, password);
     case "mssql":
-      return new MsSqlAdapter(cfg, password);
+      return cfg.authType === "integrated" ? new MsSqlIntegratedAdapter(cfg) : new MsSqlAdapter(cfg, password);
     case "postgres":
       return new PostgresAdapter(cfg, password);
     case "sqlite":
@@ -83,6 +84,35 @@ export class DbManager {
           (c) => !hidden.includes(c.name.toLowerCase()) && !hidden.includes(`${t.name}.${c.name}`.toLowerCase()),
         ),
       }));
+  }
+
+  /** SQL'i çalıştırmadan denetler (yazma mı, izinli mi). */
+  check(name: string, sql: string) {
+    const l = this.live.get(name.toLowerCase());
+    if (!l) return { ok: false as const, reason: `"${name}" adında bağlantı yok.` };
+    return checkSql(sql, l.cfg);
+  }
+
+  /** Yazma komutu, değeri veritabanının ürettiği (IDENTITY vb.) bir kolona değer veriyorsa o kolonları döner. */
+  async autoColumnViolations(name: string, sql: string): Promise<string[]> {
+    const l = this.get(name);
+    const cols = writeColumns(sql, l.cfg.type);
+    if (cols.length === 0) return [];
+    const tables = new Set(cols.map((c) => c.table));
+    const schema = (await l.adapter.getSchema()).filter((t) => tables.has(t.name.toLowerCase()));
+    const auto = new Set(schema.flatMap((t) => t.columns.filter((c) => c.auto).map((c) => `${t.name.toLowerCase()}.${c.name.toLowerCase()}`)));
+    return cols.filter((c) => auto.has(`${c.table}.${c.column}`)).map((c) => c.column);
+  }
+
+  /** Claude'a gösterilecek bağlantı listesi. */
+  describe() {
+    return [...this.live.values()].map((l) => ({
+      name: l.cfg.name,
+      type: l.cfg.type,
+      connected: l.connected,
+      permissions: l.cfg.permissions,
+      maxRows: l.cfg.maxRows,
+    }));
   }
 
   /**

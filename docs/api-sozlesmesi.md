@@ -106,3 +106,43 @@ Ek olarak `x-wpo-month-requests` ve `x-wpo-month-tokens` başlıkları döner.
 ```
 
 - İlk sürümde sunucu bu bilgiyi GitHub Releases'tan okuyup önbellekler.
+
+## 5. WhatsApp Business Cloud API (resmi API)
+
+Meta'nın webhook'u sunucuya gelir. Exe mesajları sunucudan çeker, cevapları sunucu üzerinden yollar.
+Meta erişim anahtarı (access token) **sadece sunucuda** durur. Her lisansa panelden bir numara tanımlanır.
+
+### `GET /whatsapp/info` (Bearer token)
+
+```json
+{ "ok": true, "configured": true, "displayPhoneNumber": "+90 555 111 22 33", "verifiedName": "Örnek Ltd", "qualityRating": "GREEN" }
+```
+
+### `GET /whatsapp/events?wait=25&after=<cursor>` (Bearer token)
+
+Uzun bekleme (long-poll). Yeni mesaj yoksa en fazla `wait` saniye bekler, sonra boş liste döner.
+`after` verilirse, o imlece kadarki olaylar **teslim edildi** sayılır ve sunucudan silinir.
+
+```json
+{
+  "ok": true,
+  "cursor": "1734000000000-42",
+  "events": [
+    { "type": "message", "id": "wamid.HBgM...", "from": "905551112233", "name": "Ahmet", "text": "bugünkü siparişler", "timestamp": "2026-12-09T13:00:00Z" }
+  ]
+}
+```
+
+- Sadece metin mesajları (`text.body`) ve medya açıklamaları (`caption`) iletilir.
+- Teslim edilmemiş olaylar 24 saat sonra silinir.
+
+### `POST /whatsapp/send` (Bearer token)
+
+İstek: `{ "to": "905551112233", "text": "..." }` → Cevap: `{ "ok": true, "messageId": "wamid..." }`
+
+Sunucu Graph API'ye `POST /{phone-number-id}/messages` (type `text`) gönderir.
+
+### `POST /whatsapp/typing` (Bearer token)
+
+İstek: `{ "messageId": "wamid..." }` → Sunucu mesajı okundu işaretler ve "yazıyor" göstergesini açar
+(`status: "read"`, `typing_indicator: { type: "text" }`).

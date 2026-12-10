@@ -2,11 +2,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { paths } from "../util/paths";
 import { decrypt, encrypt, newKey } from "./crypto";
 import { protectKey, unprotectKey } from "./dpapi";
+import { APP_CHANNEL } from "../version";
 import { emptyConfig, type AppConfig } from "./schema";
 
 /** Ayar dosyasını yükler, kaydeder ve gizli alanları şifreler/çözer. */
 export class ConfigStore {
   private masterKey: Buffer | null = null;
+  /** Bu oturumda kaç kez kaydedildi (bot yeniden başlatma sorusu için). */
+  saveCount = 0;
 
   constructor(public data: AppConfig) {}
 
@@ -26,6 +29,7 @@ export class ConfigStore {
     const tmp = paths.config + ".tmp";
     writeFileSync(tmp, JSON.stringify(this.data, null, 2), { encoding: "utf8", mode: 0o600 });
     renameSync(tmp, paths.config);
+    this.saveCount++;
   }
 
   private key(): Buffer {
@@ -47,6 +51,15 @@ export class ConfigStore {
   open(enc: string | null | undefined): string | null {
     if (!enc) return null;
     return decrypt(this.key(), enc);
+  }
+
+  /** Geçerli güncelleme kanalı. */
+  get channel(): "stable" | "test" {
+    return this.data.channelSetByUser ? this.data.channel : APP_CHANNEL;
+  }
+
+  get autoUpdate(): boolean {
+    return this.data.autoUpdate !== false;
   }
 
   get licenseKey(): string | null {

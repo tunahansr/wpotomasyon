@@ -38,10 +38,18 @@ export class SqliteAdapter implements DbAdapter {
         name: string;
         type: string;
         notnull: number;
+        pk: number;
       }[];
+      const pkCount = cols.filter((c) => c.pk > 0).length;
       return {
         name: t.name,
-        columns: cols.map((c) => ({ name: c.name, dataType: c.type, nullable: c.notnull === 0 })),
+        // INTEGER PRIMARY KEY, SQLite'ta otomatik artan rowid'dir.
+        columns: cols.map((c) => ({
+          name: c.name,
+          dataType: c.type,
+          nullable: c.notnull === 0,
+          ...(c.pk === 1 && pkCount === 1 && c.type.toUpperCase() === "INTEGER" ? { auto: true } : {}),
+        })),
       };
     });
   }

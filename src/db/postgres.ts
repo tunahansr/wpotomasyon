@@ -39,7 +39,8 @@ export class PostgresAdapter implements DbAdapter {
 
   async getSchema() {
     const r = await this.p.query(
-      `SELECT table_schema, table_name, column_name, data_type, is_nullable
+      `SELECT table_schema, table_name, column_name, data_type, is_nullable,
+              CASE WHEN is_identity = 'YES' OR is_generated = 'ALWAYS' OR column_default LIKE 'nextval(%' THEN 'YES' ELSE 'NO' END AS is_auto
          FROM information_schema.columns
         WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
         ORDER BY table_schema, table_name, ordinal_position`,

@@ -1,6 +1,12 @@
 import { basename, dirname, join } from "node:path";
 
 /**
+ * Exe'nin açılıştaki yolu. Güncelleme sırasında çalışan exe yeniden adlandırıldığında
+ * process.execPath bazı sistemlerde yeni adı (.old) gösterebilir; bu yüzden baştan saklanır.
+ */
+export const EXE_PATH: string = process.execPath;
+
+/**
  * Ayar, oturum ve log dosyalarının duracağı klasör.
  * - Derlenmiş exe: exe'nin bulunduğu klasör.
  * - Geliştirme (bun run): çalışma klasörü.
@@ -8,9 +14,9 @@ import { basename, dirname, join } from "node:path";
  */
 export function appDir(): string {
   if (process.env.WPO_HOME) return process.env.WPO_HOME;
-  const exe = basename(process.execPath).toLowerCase();
+  const exe = basename(EXE_PATH).toLowerCase();
   const isDevRuntime = exe === "bun" || exe === "bun.exe" || exe === "node" || exe === "node.exe";
-  return isDevRuntime ? process.cwd() : dirname(process.execPath);
+  return isDevRuntime ? process.cwd() : dirname(EXE_PATH);
 }
 
 export const paths = {
@@ -25,5 +31,8 @@ export const paths = {
   },
   get logDir() {
     return join(appDir(), "log");
+  },
+  get cacheDir() {
+    return join(appDir(), "onbellek");
   },
 };
