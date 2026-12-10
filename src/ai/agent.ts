@@ -3,16 +3,16 @@ import type { AuthorizedUser, DbType } from "../config/schema";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
 import { prepareImage } from "./image";
-import type { SchemaCache } from "./schemaCache";
+import { pickTables, type SchemaCache } from "./schemaCache";
 import { llmErrorText, type LlmClient } from "./llm";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
 
-const MAX_STEPS = 8;
+const MAX_STEPS = 5;
 const IDLE_RESET_MS = 15 * 60_000;
 const MAX_HISTORY = 24;
 const PENDING_TTL_MS = 10 * 60_000;
-const MAX_RESULT_CHARS = 6_000;
+const MAX_RESULT_CHARS = 4_000;
 
 const DIALECT: Record<DbType, string> = {
   mssql: "Microsoft SQL Server (T-SQL; satır sınırı için TOP kullan)",
@@ -25,13 +25,14 @@ export const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "get_schema",
     description:
-      "Bir veritabanının tablolarını ve kolonlarını getirir. Tablo çoksa önce sadece tablo adları döner; " +
-      "sonra ilgili tabloları `tables` ile iste. SQL yazmadan önce mutlaka kolon adlarını buradan öğren.",
+      "Tablo kolonlarını getirir. `search` ile anahtar kelimeye uyan tabloları (en fazla 12) veya `tables` ile adı bilinen tabloları iste. " +
+      "Tüm şemayı isteme.",
     input_schema: {
       type: "object",
       properties: {
         database: { type: "string", description: "Bağlantı adı" },
-        tables: { type: "array", items: { type: "string" }, description: "Sadece bu tablolar (isteğe bağlı)" },
+        search: { type: "string", description: "Anahtar kelimeler, ör. 'reçete stok'" },
+        tables: { type: "array", items: { type: "string" }, description: "Tablo adları" },
       },
       required: ["database"],
     },
@@ -167,8 +168,11 @@ export class Agent {
         const sc = this.schemas?.get(d.name);
         if (!sc) return `${head}
 Şema önbellekte yok: get_schema kullan.`;
-        if (!sc.full) return `${head}
-Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
+        if (!sc.full)
+          return (
+            `${head}\nŞema büyük (${sc.tableCount} tablo). Soruyla ilgili tabloların kolonları kullanıcı mesajının sonunda ` +
+            "[Şema] bölümünde verilir. Yetmezse get_schema ile `search` kullanarak bir kez ara."
+          );
         return `${head}
 Şema, tablo(kolon tip):\n${sc.text}`;
       })
@@ -207,6 +211,17 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
         case "get_schema": {
           const db = String(input.database ?? "");
           const want = Array.isArray(input.tables) ? input.tables.map((t) => String(t).toLowerCase()) : null;
+          const lines = this.schemas?.get(db)?.lines;
+          if (!want && lines) {
+            const picked = pickTables(lines, String(input.search ?? ""));
+            return { text: picked.length ? picked.join("\n") : "Bu kelimelerle eşleşen tablo yok. Başka bir kelime dene veya kullanıcıya sor." };
+          }
+          if (want && lines) {
+            const found = Object.entries(lines)
+              .filter(([n]) => want.includes(n.toLowerCase()))
+              .map(([, l]) => l);
+            return { text: found.length ? found.join("\n") : "Bu adlarda tablo yok." };
+          }
           const schema = await this.dbs.schema(db);
           const picked = want
             ? schema.filter((t) => want.includes(t.name.toLowerCase()) || want.includes(`${t.schema}.${t.name}`.toLowerCase()))
@@ -301,7 +316,8 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
         ],
       });
     } else {
-      c.messages.push({ role: "user", content: `[${now}] ${text}` });
+      const hints = this.schemas?.hintsFor(text);
+      c.messages.push({ role: "user", content: `[${now}] ${text}${hints ? `\n\n[Şema]\n${hints}` : ""}` });
     }
     c.lastAt = Date.now();
 
