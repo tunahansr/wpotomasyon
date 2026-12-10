@@ -1,5 +1,6 @@
 import type { Agent } from "../ai/agent";
 import { toWhatsApp } from "./format";
+import type { SchemaCache } from "../ai/schemaCache";
 import type { ConfigStore } from "../config/store";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
@@ -16,6 +17,7 @@ const HELP = [
   "Komutlar:",
   "/durum  Bot ve veritabanı durumu",
   "/yeni   Konuşmayı sıfırla",
+  "/sema   Veritabanı şemasını yenile (yönetici)",
   "/yardim Bu mesaj",
   "",
   "Yazma işlemlerinde (ekle/güncelle/sil) önce ne yapılacağı gösterilir. *ONAY* yazınca çalışır, *İPTAL* ile vazgeçilir.",
@@ -27,6 +29,7 @@ export interface BotContext {
   wa: WhatsAppProvider;
   /** Claude bağlantısı yoksa null. */
   agent: Agent | null;
+  schemas?: SchemaCache;
 }
 
 function split(text: string): string[] {
@@ -79,6 +82,17 @@ export async function handleMessage(ctx: BotContext, msg: IncomingMessage) {
     return;
   }
 
+  if (cmd === "/sema" || cmd === "/şema") {
+    if (user.role !== "yonetici" || !ctx.schemas) {
+      await reply(ctx, msg.chatId, "Bu komut sadece yönetici içindir.");
+      return;
+    }
+    await ctx.schemas.load(true);
+    const lines = ["*Şema yenilendi*"];
+    for (const [name, sc] of ctx.schemas.all()) lines.push(`- ${name}: ${sc.tableCount} tablo${sc.full ? "" : " (sadece adlar)"}`);
+    await reply(ctx, msg.chatId, lines.join("\n"));
+    return;
+  }
   if (!ctx.agent) {
     await reply(
       ctx,

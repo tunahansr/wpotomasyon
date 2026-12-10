@@ -30,6 +30,8 @@ export class ProxyLlm implements LlmClient {
       tools: req.tools,
       tool_choice: { type: "auto" },
       max_tokens: MAX_TOKENS,
+      // Otomatik önbellek: şema ve konuşmanın tekrar eden kısmı ~%90 ucuz okunur.
+      cache_control: { type: "ephemeral" },
       metadata: { conversationId: req.conversationId, requestKind: "chat" },
     });
   }

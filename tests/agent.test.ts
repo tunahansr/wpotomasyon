@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Anthropic from "@anthropic-ai/sdk";
 import { Agent, formatRows } from "../src/ai/agent";
+import { SchemaCache, compactSchema } from "../src/ai/schemaCache";
 import type { LlmClient, LlmRequest } from "../src/ai/llm";
 import { handleMessage, type BotContext } from "../src/bot/handler";
 import { emptyConfig, DEFAULT_PERMISSIONS } from "../src/config/schema";
@@ -41,6 +42,7 @@ let file: string;
 
 beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "wpo-agent-"));
+  process.env.WPO_HOME = dir;
   file = join(dir, "test.db");
   const db = new Database(file);
   db.exec("CREATE TABLE siparis (id INTEGER PRIMARY KEY, musteri TEXT, tutar REAL, durum TEXT)");
@@ -68,6 +70,8 @@ async function setup(steps: Step[], perms = { ...DEFAULT_PERMISSIONS, update: tr
   const dbs = new DbManager(store);
   await dbs.connectAll();
   const llm = new FakeLlm(steps);
+  const schemas = new SchemaCache(dbs);
+  await schemas.load(true);
   const sent: string[] = [];
   const wa: WhatsAppProvider = {
     kind: "baileys",
@@ -77,27 +81,39 @@ async function setup(steps: Step[], perms = { ...DEFAULT_PERMISSIONS, update: tr
     stop: async () => {},
     status: () => "bağlı",
   };
-  const ctx: BotContext = { store, dbs, wa, agent: new Agent(llm, dbs) };
+  const ctx: BotContext = { store, dbs, wa, agent: new Agent(llm, dbs, schemas), schemas };
   const send = (phone: string, text: string, image?: Buffer) =>
     handleMessage(ctx, { chatId: `${phone}@s.whatsapp.net`, phone, text, image, id: "x" });
   return { llm, sent, send, dbs };
 }
 
 describe("Claude ajanı", () => {
-  test("şema okur, SELECT çalıştırır ve sonucu Claude'a verir", async () => {
+  test("şema sistem mesajında hazır, tek sorguda cevap", async () => {
     const { llm, sent, send, dbs } = await setup([
-      toolUse("t1", "get_schema", { database: "satis" }),
-      toolUse("t2", "run_sql", { database: "satis", sql: "SELECT COUNT(*) AS n FROM siparis WHERE durum = 'acik'" }),
+      toolUse("t1", "run_sql", { database: "satis", sql: "SELECT COUNT(*) AS n FROM siparis WHERE durum = 'acik'" }),
       say("*2* açık sipariş var."),
     ]);
     await send("905551112233", "kaç açık sipariş var");
     expect(sent.at(-1)).toBe("*2* açık sipariş var.");
-    const schemaResult = JSON.stringify(llm.calls[1]!.messages.at(-1));
-    expect(schemaResult).toContain("musteri");
-    const sqlResult = JSON.stringify(llm.calls[2]!.messages.at(-1));
-    expect(sqlResult).toContain('\\"n\\":2');
-    expect(llm.calls[0]!.system).toContain("satis");
+    expect(llm.calls[0]!.system).toContain("siparis(id integer, musteri text, tutar real, durum text)");
+    expect(llm.calls[0]!.tools.map((t) => t.name)).toEqual(["run_sql"]);
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain('\\"n\\":2');
+    expect(llm.calls.length).toBe(2);
     await dbs.closeAll();
+  });
+
+  test("şema diske kaydedilir ve /sema ile yenilenir", async () => {
+    const { sent, send, dbs } = await setup([]);
+    expect(existsSync(join(dir, "onbellek", "sema-satis.json"))).toBe(true);
+    await send("905551112233", "/sema");
+    expect(sent.at(-1)).toContain("satis: 1 tablo");
+    await dbs.closeAll();
+  });
+
+  test("şema kısa biçimde yazılır", () => {
+    expect(
+      compactSchema([{ schema: "dbo", name: "a", columns: [{ name: "x", dataType: "nvarchar(50)", nullable: true }] }]),
+    ).toBe("a(x nvarchar)");
   });
 
   test("yazma işlemi ONAY gelmeden çalışmaz, ONAY ile çalışır", async () => {

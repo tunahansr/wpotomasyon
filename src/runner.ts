@@ -1,4 +1,5 @@
 import { Agent } from "./ai/agent";
+import { SchemaCache } from "./ai/schemaCache";
 import { ProxyLlm, type LlmClient } from "./ai/llm";
 import { ApiClient, ApiError } from "./api/client";
 import { ConfigStore } from "./config/store";
@@ -114,7 +115,10 @@ export async function runBot(opts: { background?: boolean } = {}) {
     const llm: LlmClient | null = api && licensed ? new ProxyLlm(api) : null;
     if (llm) log.info(`Claude bağlantısı: ${llm.label}`);
     else log.warn("Claude bağlantısı yok (geçerli lisans ve sunucu gerekli).");
-    const ctx: BotContext = { store, dbs, wa, agent: llm ? new Agent(llm, dbs) : null };
+    const schemas = new SchemaCache(dbs);
+    await schemas.load();
+    setInterval(() => void schemas.load(true), 24 * 60 * 60_000);
+    const ctx: BotContext = { store, dbs, wa, agent: llm ? new Agent(llm, dbs, schemas) : null, schemas };
     try {
       await wa.start((m) => handleMessage(ctx, m));
     } catch (e) {

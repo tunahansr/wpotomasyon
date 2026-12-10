@@ -3,6 +3,7 @@ import type { AuthorizedUser, DbType } from "../config/schema";
 import type { DbManager } from "../db/manager";
 import { log } from "../util/logger";
 import { prepareImage } from "./image";
+import type { SchemaCache } from "./schemaCache";
 import { llmErrorText, type LlmClient } from "./llm";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
@@ -21,11 +22,6 @@ const DIALECT: Record<DbType, string> = {
 };
 
 export const TOOLS: Anthropic.Beta.BetaTool[] = [
-  {
-    name: "list_databases",
-    description: "Bağlı veritabanlarını, tiplerini ve yetkilerini listeler.",
-    input_schema: { type: "object", properties: {} },
-  },
   {
     name: "get_schema",
     description:
@@ -99,6 +95,7 @@ export class Agent {
   constructor(
     private llm: LlmClient,
     private dbs: DbManager,
+    private schemas?: SchemaCache,
   ) {}
 
   get label() {
@@ -149,35 +146,48 @@ export class Agent {
     c.lastAt = Date.now();
   }
 
+  /** get_schema sadece tam şeması sistem mesajına sığmayan bağlantı varsa verilir. */
+  private tools(): Anthropic.Beta.BetaTool[] {
+    const needSchemaTool = this.dbs.describe().some((d) => !this.schemas?.get(d.name)?.full);
+    return TOOLS.filter((t) => t.name === "run_sql" || (t.name === "get_schema" && needSchemaTool));
+  }
+
   private systemPrompt(user: AuthorizedUser) {
     const dbs = this.dbs
       .describe()
-      .map(
-        (d) =>
-          `- ${d.name}: ${DIALECT[d.type]}; ${d.connected ? "bağlı" : "şu an kopuk"}; ` +
+      .map((d) => {
+        const head =
+          `### ${d.name}: ${DIALECT[d.type]}; ${d.connected ? "bağlı" : "şu an kopuk"}; ` +
           `yetkiler: ${Object.entries(d.permissions)
             .filter(([, v]) => v)
             .map(([k]) => k)
-            .join(", ") || "yok"}; en fazla ${d.maxRows} satır`,
-      )
-      .join("\n");
+            .join(", ") || "yok"}; en fazla ${d.maxRows} satır`;
+        const sc = this.schemas?.get(d.name);
+        if (!sc) return `${head}
+Şema önbellekte yok: get_schema kullan.`;
+        if (!sc.full) return `${head}
+Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
+        return `${head}
+Şema, tablo(kolon tip):\n${sc.text}`;
+      })
+      .join("\n\n");
     const canWrite = user.role === "yonetici";
+    // Sabit kısım önce, kullanıcıya özel satır en sonda: önbellek (prompt caching) daha iyi çalışır.
     return [
       "Sen bir işletmenin WhatsApp asistanısın. Kullanıcılar şirket veritabanları hakkında soru sorar veya işlem ister.",
       "Cevapların KISA olsun: genelde 1-3 cümle, liste gerekirse en fazla 10 madde. Selamlama, tekrar, açıklama ve öneri ekleme; sadece sorulanı cevapla.",
       "Türkçe yaz. Sadece WhatsApp biçimini kullan: *kalın* (tek yıldız), _italik_, ~üstü çizili~, `kod`, madde için '- ', numaralı liste için '1. ', alıntı için '> '. Standart Markdown kullanma: ** çift yıldız, # başlık, tablo ve [link](url) WhatsApp'ta bozuk görünür.",
-      "Az araç çağrısı yap: gereken tabloları tek get_schema çağrısında iste, sorguyu tek seferde doğru yaz. SELECT'lerde her zaman satır sınırı koy (en fazla 20).",
-      "Veriyi her zaman araçlarla veritabanından al; asla tahmin etme veya uydurma. Kolon adlarını önce get_schema ile öğren.",
+      "Veritabanı şeması aşağıda hazır. Soruyu okuyunca doğrudan run_sql ile tek, doğru bir sorgu yaz; şemayı tekrar sorma. Mümkünse cevabı tek sorguda bul (JOIN, GROUP BY, alt sorgu kullan). SELECT'lerde her zaman satır sınırı koy (en fazla 20).",
+      "Veriyi her zaman veritabanından al; asla tahmin etme veya uydurma. Şemada olmayan tablo veya kolon adı kullanma.",
       "Sayıları binlik ayırıcıyla yaz. Uzun listelerde ilk 10 kaydı göster ve toplamı söyle.",
-      "Görsel gelirse (irsaliye, fatura, fiş vb.) önemli alanları çıkar: belge no, tarih, firma, kalemler (ürün, miktar, birim, fiyat), toplam. Okunamayan yeri uydurma, '?' yaz. Kullanıcı kaydetmek isterse önce ilgili tabloların şemasına bak, sonra run_sql ile INSERT öner.",
-      "Bir sorgu hata verirse hatayı oku, düzeltip tekrar dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
-      canWrite
-        ? "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat."
-        : "Bu kullanıcı *personel* rolünde: sadece okuma yapabilir. Yazma isterse yetkisi olmadığını söyle.",
+      "Görsel gelirse (irsaliye, fatura, fiş vb.) önemli alanları çıkar: belge no, tarih, firma, kalemler (ürün, miktar, birim, fiyat), toplam. Okunamayan yeri uydurma, '?' yaz. Kullanıcı kaydetmek isterse şemaya göre run_sql ile INSERT öner.",
+      "Bir sorgu hata verirse hatayı oku, düzeltip bir kez daha dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
+      "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat. Personel rolündeki kullanıcılar sadece okuyabilir.",
       "",
-      `Kullanıcı: ${user.name} (${user.role === "yonetici" ? "yönetici" : "personel"})`,
       "Veritabanları:",
-      dbs || "- (tanımlı bağlantı yok)",
+      dbs || "(tanımlı bağlantı yok)",
+      "",
+      `Şu an yazan kullanıcı: ${user.name} (${canWrite ? "yönetici" : "personel, sadece okuma"})`,
     ].join("\n");
   }
 
@@ -284,7 +294,7 @@ export class Agent {
     const system = this.systemPrompt(user);
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
-        const res = await this.llm.create({ system, messages: c.messages, tools: TOOLS, conversationId: user.phone });
+        const res = await this.llm.create({ system, messages: c.messages, tools: this.tools(), conversationId: user.phone });
         // Tüm içerik (düşünme blokları dahil) olduğu gibi geri gönderilmeli.
         c.messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
         log.info("Claude cevabı", {

@@ -32,4 +32,7 @@ export const paths = {
   get logDir() {
     return join(appDir(), "log");
   },
+  get cacheDir() {
+    return join(appDir(), "onbellek");
+  },
 };
