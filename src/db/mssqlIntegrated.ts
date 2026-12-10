@@ -1,7 +1,7 @@
 import type { Socket, Subprocess, TCPSocketListener } from "bun";
 import { randomBytes } from "node:crypto";
 import type { DbConnectionConfig } from "../config/schema";
-import { groupColumns, type DbAdapter, type QueryOptions, type QueryResult } from "./types";
+import { MSSQL_SCHEMA_SQL, groupColumns, type DbAdapter, type QueryOptions, type QueryResult } from "./types";
 
 /**
  * MSSQL'e parolasız Windows girişi (Integrated Security / SSPI).
@@ -351,10 +351,7 @@ export class MsSqlIntegratedAdapter implements DbAdapter {
 
   async getSchema() {
     const r = await this.send(
-      `SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, COLUMN_NAME AS column_name,
-              DATA_TYPE AS data_type, IS_NULLABLE AS is_nullable
-         FROM INFORMATION_SCHEMA.COLUMNS
-        ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`,
+      MSSQL_SCHEMA_SQL,
       { maxRows: 100_000, timeoutMs: this.cfg.timeoutSec * 1000 },
     );
     if (!r.ok) throw new Error(r.error);

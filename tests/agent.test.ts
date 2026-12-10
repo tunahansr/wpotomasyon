@@ -95,7 +95,7 @@ describe("Claude ajanı", () => {
     ]);
     await send("905551112233", "kaç açık sipariş var");
     expect(sent.at(-1)).toBe("*2* açık sipariş var.");
-    expect(llm.calls[0]!.system).toContain("siparis(id integer, musteri text, tutar real, durum text)");
+    expect(llm.calls[0]!.system).toContain("siparis(id integer oto, musteri text, tutar real, durum text)");
     expect(llm.calls[0]!.tools.map((t) => t.name)).toEqual(["run_sql"]);
     expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain('\\"n\\":2');
     expect(llm.calls.length).toBe(2);
@@ -209,6 +209,22 @@ describe("Claude ajanı", () => {
     await send("905551112233", "uslu fındık reçetesi");
     expect(JSON.stringify(llm.calls[2]!.messages.at(-1))).not.toContain("YAZMA");
     expect(JSON.stringify(llm.calls[3]!.messages.at(-1))).toContain("Başka sorgu YAZMA");
+    await dbs.closeAll();
+  });
+
+  test("IDENTITY kolonuna INSERT onaydan önce reddedilir", async () => {
+    const { llm, sent, send, dbs } = await setup(
+      [
+        toolUse("t1", "run_sql", { database: "satis", sql: "INSERT INTO siparis (id, musteri, tutar, durum) VALUES (9, 'Ece', 10, 'acik')" }),
+        toolUse("t2", "run_sql", { database: "satis", sql: "INSERT INTO siparis (musteri, tutar, durum) VALUES ('Ece', 10, 'acik')" }),
+        say("Kayıt eklenecek."),
+      ],
+      { ...DEFAULT_PERMISSIONS, insert: true },
+    );
+    await send("905551112233", "Ece için 10 TL sipariş ekle");
+    expect(JSON.stringify(llm.calls[1]!.messages.at(-1))).toContain("otomatik üretir");
+    expect(sent.at(-1)).toContain("*ONAY*");
+    expect(sent.at(-1)).not.toContain("(id,");
     await dbs.closeAll();
   });
 

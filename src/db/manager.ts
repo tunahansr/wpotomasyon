@@ -5,7 +5,7 @@ import { MsSqlAdapter } from "./mssql";
 import { MsSqlIntegratedAdapter } from "./mssqlIntegrated";
 import { MySqlAdapter } from "./mysql";
 import { PostgresAdapter } from "./postgres";
-import { checkSql, stripHiddenColumns } from "./sqlGuard";
+import { checkSql, stripHiddenColumns, writeColumns } from "./sqlGuard";
 import { SqliteAdapter } from "./sqlite";
 import type { DbAdapter, QueryResult, TableInfo } from "./types";
 
@@ -91,6 +91,17 @@ export class DbManager {
     const l = this.live.get(name.toLowerCase());
     if (!l) return { ok: false as const, reason: `"${name}" adında bağlantı yok.` };
     return checkSql(sql, l.cfg);
+  }
+
+  /** Yazma komutu, değeri veritabanının ürettiği (IDENTITY vb.) bir kolona değer veriyorsa o kolonları döner. */
+  async autoColumnViolations(name: string, sql: string): Promise<string[]> {
+    const l = this.get(name);
+    const cols = writeColumns(sql, l.cfg.type);
+    if (cols.length === 0) return [];
+    const tables = new Set(cols.map((c) => c.table));
+    const schema = (await l.adapter.getSchema()).filter((t) => tables.has(t.name.toLowerCase()));
+    const auto = new Set(schema.flatMap((t) => t.columns.filter((c) => c.auto).map((c) => `${t.name.toLowerCase()}.${c.name.toLowerCase()}`)));
+    return cols.filter((c) => auto.has(`${c.table}.${c.column}`)).map((c) => c.column);
   }
 
   /** Claude'a gösterilecek bağlantı listesi. */

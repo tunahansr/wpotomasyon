@@ -21,7 +21,7 @@ export function compactSchema(tables: TableInfo[]): string {
     .map(
       (t) =>
         `${t.schema && t.schema !== "dbo" && t.schema !== "public" && t.schema !== "main" ? t.schema + "." : ""}${t.name}(` +
-        t.columns.map((c) => `${c.name} ${shortType(c.dataType)}`).join(", ") +
+        t.columns.map((c) => `${c.name} ${shortType(c.dataType)}${c.auto ? " oto" : ""}`).join(", ") +
         ")",
     )
     .join("\n");
@@ -39,7 +39,11 @@ export interface CachedSchema {
   tableCount: number;
   /** Her tablonun tek satırlık şeması (tablo adı → "tablo(kolon tip, ...)"). Büyük şemalarda soruya göre seçilir. */
   lines?: Record<string, string>;
+  /** Önbellek biçim sürümü; değişince eski dosyalar yeniden çıkarılır. */
+  v?: number;
 }
+
+const CACHE_VERSION = 2;
 
 const TR: Record<string, string> = { ç: "c", ğ: "g", ı: "i", İ: "i", ö: "o", ş: "s", ü: "u", â: "a", î: "i", û: "u" };
 export function norm(s: string) {
@@ -132,7 +136,7 @@ export class SchemaCache {
       if (!force && existsSync(f) && Date.now() - statSync(f).mtimeMs < MAX_AGE_MS) {
         try {
           const item = JSON.parse(readFileSync(f, "utf8")) as CachedSchema;
-          if (item.full || item.lines) {
+          if (item.v === CACHE_VERSION && (item.full || item.lines)) {
             this.items.set(d.name.toLowerCase(), item);
             continue;
           }
@@ -146,8 +150,9 @@ export class SchemaCache {
         const full = compactSchema(tables);
         const item: CachedSchema =
           full.length <= MAX_FULL_SCHEMA_CHARS
-            ? { text: full, full: true, tableCount: tables.length }
+            ? { text: full, full: true, tableCount: tables.length, v: CACHE_VERSION }
             : {
+                v: CACHE_VERSION,
                 text: tableNamesOnly(tables),
                 full: false,
                 tableCount: tables.length,

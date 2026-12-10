@@ -174,7 +174,7 @@ export class Agent {
             "[Şema] bölümünde verilir. Yetmezse get_schema ile `search` kullanarak bir kez ara."
           );
         return `${head}
-Şema, tablo(kolon tip):\n${sc.text}`;
+Şema, tablo(kolon tip; "oto" = değeri veritabanı üretir):\n${sc.text}`;
       })
       .join("\n\n");
     const canWrite = user.role === "yonetici";
@@ -189,6 +189,7 @@ export class Agent {
       "Görsel gelirse (irsaliye, fatura, fiş vb.) önemli alanları çıkar: belge no, tarih, firma, kalemler (ürün, miktar, birim, fiyat), toplam. Okunamayan yeri uydurma, '?' yaz. Kullanıcı kaydetmek isterse şemaya göre run_sql ile INSERT öner.",
       "Bir sorgu hata verirse hatayı oku, düzeltip bir kez daha dene. Emin olmadığın durumda kullanıcıya kısa bir soru sor.",
       "Ürün, cari veya belge ararken: tek sorguda ara (birkaç OR ile), kelimenin kökünü kullan (ör. 'fındıklı' için '%fındık%'). MSSQL'de Türkçe karakter ve büyük/küçük harf farkı için `kolon COLLATE Turkish_CI_AI LIKE N'%findik%'` kullan. Arama 2 denemede de boş dönerse DAHA FAZLA DENEME: bulamadığını söyle ve kullanıcıdan stok kodunu veya tam adı iste. Boş tabloları tekrar sorgulama.",
+      "Şemada \"oto\" yazan kolonları (IDENTITY, otomatik numara, hesaplanan) INSERT ve UPDATE'te ASLA yazma; değerini veritabanı verir. IDENTITY_INSERT kullanma.",
       "Yazma işlemleri (INSERT/UPDATE/DELETE) hemen çalışmaz; kullanıcı ONAY yazınca çalışır. run_sql'e her zaman kısa bir `summary` ver, cevabında ne değişeceğini bir cümleyle anlat. Personel rolündeki kullanıcılar sadece okuyabilir.",
       "",
       "Veritabanları:",
@@ -251,6 +252,13 @@ export class Agent {
           if (!guard.ok) return { text: `Reddedildi: ${guard.reason}`, isError: true };
           if (guard.isWrite) {
             if (user.role !== "yonetici") return { text: "Reddedildi: bu kullanıcının yazma yetkisi yok.", isError: true };
+            const autoCols = await this.dbs.autoColumnViolations(db, sql).catch(() => []);
+            if (autoCols.length) {
+              return {
+                text: `Reddedildi: ${autoCols.join(", ")} kolonunun değerini veritabanı otomatik üretir (IDENTITY). Bu kolonu sorgudan çıkarıp tekrar yaz.`,
+                isError: true,
+              };
+            }
             if (this.getPending(chatId)) {
               return { text: "Reddedildi: zaten onay bekleyen bir işlem var. Tek seferde bir yazma işlemi.", isError: true };
             }

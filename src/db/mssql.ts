@@ -1,6 +1,6 @@
 import sql from "mssql";
 import type { DbConnectionConfig } from "../config/schema";
-import { groupColumns, limitRows, type DbAdapter, type QueryOptions, type QueryResult } from "./types";
+import { MSSQL_SCHEMA_SQL, groupColumns, limitRows, type DbAdapter, type QueryOptions, type QueryResult } from "./types";
 
 export class MsSqlAdapter implements DbAdapter {
   private pool: sql.ConnectionPool | null = null;
@@ -54,12 +54,7 @@ export class MsSqlAdapter implements DbAdapter {
   }
 
   async getSchema() {
-    const r = await this.p.request().query(
-      `SELECT TABLE_SCHEMA AS table_schema, TABLE_NAME AS table_name, COLUMN_NAME AS column_name,
-              DATA_TYPE AS data_type, IS_NULLABLE AS is_nullable
-         FROM INFORMATION_SCHEMA.COLUMNS
-        ORDER BY TABLE_SCHEMA, TABLE_NAME, ORDINAL_POSITION`,
-    );
+    const r = await this.p.request().query(MSSQL_SCHEMA_SQL);
     return groupColumns(r.recordset as never);
   }
 
