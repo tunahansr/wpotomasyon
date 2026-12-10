@@ -10,6 +10,8 @@ export interface LlmRequest {
   messages: Anthropic.Beta.BetaMessageParam[];
   tools: Anthropic.Beta.BetaTool[];
   conversationId: string;
+  /** true ise Claude araç çağıramaz, elindekiyle cevap yazar (son adım). */
+  noTools?: boolean;
 }
 
 export interface LlmClient {
@@ -28,7 +30,7 @@ export class ProxyLlm implements LlmClient {
       system: req.system,
       messages: req.messages,
       tools: req.tools,
-      tool_choice: { type: "auto" },
+      tool_choice: { type: req.noTools ? "none" : "auto" },
       max_tokens: MAX_TOKENS,
       // Otomatik önbellek: şema ve konuşmanın tekrar eden kısmı ~%90 ucuz okunur.
       cache_control: { type: "ephemeral" },

@@ -8,7 +8,7 @@ import { llmErrorText, type LlmClient } from "./llm";
 
 type Msg = Anthropic.Beta.BetaMessageParam;
 
-const MAX_STEPS = 6;
+const MAX_STEPS = 8;
 const IDLE_RESET_MS = 15 * 60_000;
 const MAX_HISTORY = 24;
 const PENDING_TTL_MS = 10 * 60_000;
@@ -294,7 +294,21 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
     const system = this.systemPrompt(user);
     try {
       for (let step = 0; step < MAX_STEPS; step++) {
-        const res = await this.llm.create({ system, messages: c.messages, tools: this.tools(), conversationId: user.phone });
+        // Son adımda araç kapatılır: Claude elindeki bilgiyle kısa bir cevap yazmak zorunda kalır.
+        const last = step === MAX_STEPS - 1;
+        if (last) {
+          c.messages.push({
+            role: "user",
+            content: "Adım sınırı doldu. Araç kullanmadan, elindeki bilgiyle kısa cevap ver; bulamadığın kısmı söyle.",
+          });
+        }
+        const res = await this.llm.create({
+          system,
+          messages: c.messages,
+          tools: this.tools(),
+          conversationId: user.phone,
+          noTools: last,
+        });
         // Tüm içerik (düşünme blokları dahil) olduğu gibi geri gönderilmeli.
         c.messages.push({ role: "assistant", content: res.content as Anthropic.Beta.BetaContentBlockParam[] });
         log.info("Claude cevabı", {
@@ -314,7 +328,8 @@ Tablo adları (kolonlar için get_schema kullan): ${sc.text}`;
           for (const b of res.content) {
             if (b.type !== "tool_use") continue;
             const out = await this.runTool(chatId, user, b.name, (b.input ?? {}) as Record<string, unknown>);
-            log.info(`Araç: ${b.name}`, { input: b.input, error: !!out.isError });
+            if (out.isError) log.warn(`Araç hatası: ${b.name}`, { input: b.input, error: out.text.slice(0, 300) });
+            else log.info(`Araç: ${b.name}`, { input: b.input });
             results.push({ type: "tool_result", tool_use_id: b.id, content: out.text, is_error: out.isError });
           }
           c.messages.push({ role: "user", content: results });

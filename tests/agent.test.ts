@@ -190,6 +190,19 @@ describe("Claude ajanı", () => {
     await dbs.closeAll();
   });
 
+  test("adım sınırında araçsız son cevap istenir", async () => {
+    const loop = Array.from({ length: 7 }, (_, i) =>
+      toolUse(`t${i}`, "run_sql", { database: "satis", sql: "SELECT yok FROM siparis" }),
+    );
+    const { llm, sent, send, dbs } = await setup([...loop, say("Kolon bulunamadı.")]);
+    await send("905551112233", "zor soru");
+    expect(sent.at(-1)).toBe("Kolon bulunamadı.");
+    expect(llm.calls.length).toBe(8);
+    expect(llm.calls[7]!.noTools).toBe(true);
+    expect(llm.calls[6]!.noTools).toBe(false);
+    await dbs.closeAll();
+  });
+
   test("büyük sonuç kısaltılır", () => {
     const rows = Array.from({ length: 5000 }, (_, i) => ({ id: i, ad: "x".repeat(20) }));
     const out = formatRows(rows, false);
